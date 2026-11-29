@@ -2,7 +2,7 @@
 
 Local dashboard that snapshots the state of the global economy and markets — valuation, sentiment, macro, geopolitical, energy, credit, and breadth. Designed to answer "where are we now?" and "where have we been?" with a 2×2 valuation/sentiment quadrant per business field.
 
-See [`CLAUDE.md`](./CLAUDE.md) for the full design brief.
+See [`CLAUDE.md`](./CLAUDE.md) for the full design brief. The display-only persistence view (`/persistence`: how long indicators stay extreme, crises and turning points marked) is described in [`docs/persistence.md`](docs/persistence.md).
 
 ## Quick start
 

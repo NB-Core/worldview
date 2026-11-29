@@ -78,7 +78,20 @@
   let _H = 600;
   function stripFrac(opts) { return (opts.stripPx || 26) / _H; }
 
-  function layer(opts, traces) {
+  // Union of the chart's y-axis domains (paper coords): spans must not leave the plot area.
+  function plotDomain(layout) {
+    let lo = null, hi = null;
+    for (const k of Object.keys(layout)) {
+      if (!/^yaxis\d*$/.test(k) || k === "yaxis90") continue;
+      const d = layout[k] && layout[k].domain;
+      if (!d) continue;
+      lo = lo === null ? d[0] : Math.min(lo, d[0]);
+      hi = hi === null ? d[1] : Math.max(hi, d[1]);
+    }
+    return lo === null ? [0, 1] : [lo, hi];
+  }
+
+  function layer(opts, traces, dom) {
     const shapes = [], x = [], text = [];
     const strip = !!opts.strip;   // heatmap mode: thin strip track above the plot, no rectangles over the data
     const [lo, hi] = dataRange(traces);
@@ -99,6 +112,7 @@
         } else {
           shapes.push({ type: "rect", xref: "x", yref: "paper", x0: it.start, x1: it.end, y0: 0, y1: 1,
                         fillcolor: st.fill, line: { width: 0 }, layer: "below" });
+          const sh = shapes[shapes.length - 1]; sh.y0 = dom[0]; sh.y1 = dom[1];
         }
         // several hover anchors along the span so the label is easy to hit
         const a = dayMs(it.start), b = dayMs(it.end);
@@ -111,6 +125,7 @@
         } else {
           shapes.push({ type: "line", xref: "x", yref: "paper", x0: it.start, x1: it.start, y0: 0, y1: 1,
                         line: { color: st.line, width: 1, dash: "dot" }, layer: "below" });
+          const sh = shapes[shapes.length - 1]; sh.y0 = dom[0]; sh.y1 = dom[1];
         }
         x.push(it.start); text.push(it.text);
       }
@@ -132,7 +147,7 @@
     const el = document.getElementById(divId);
     if (!r || !el) return Promise.resolve();
     _H = r.layout.height || 600;
-    const L = layer(r.opts, r.traces);
+    const L = layer(r.opts, r.traces, plotDomain(r.layout));
     const layout = Object.assign({}, r.layout, { shapes: L.shapes.concat(r.layout.shapes || []) });
     const traces = r.traces.slice();
     if (r.opts.strip) {

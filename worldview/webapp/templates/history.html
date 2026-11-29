@@ -48,7 +48,7 @@ const OVERLAY_COLORS = {
 
 function buildScoreLayout() {
   return {
-    margin: { l: 50, r: 60, t: 10, b: 40 },
+    margin: { l: 50, r: 70, t: 10, b: 40 },
     yaxis:  { range: [0, 100], title: "Worldview Score (0-100)" },
     yaxis2: {
       title: "Index level",
@@ -56,6 +56,9 @@ function buildScoreLayout() {
       side: "right",
       showgrid: false,
       type: "log",
+      automargin: true,
+      tickformat: ",.0f",
+      exponentformat: "none",
     },
     xaxis: { title: "Date" },
     legend: { orientation: "h", x: 0, y: 1.1 },
@@ -102,14 +105,29 @@ async function init() {
     return;
   }
 
-  coreTraces = [{
-    x: d.dates, y: d.worldview_score, mode: "lines",
-    line: { color: "#1a1a1a", width: 1.6 },
-    name: "Worldview Score",
-  }];
+  const nn = arr => (arr || []).filter(v => v !== null && v !== undefined).length;
+  const NOHIST = "<p class='dim' style='padding:24px;'>No history yet — run a snapshot first.</p>";
+
+  if (nn(d.worldview_score) >= 2) {
+    coreTraces = [{
+      x: d.dates, y: d.worldview_score, mode: "lines",
+      line: { color: "#1a1a1a", width: 1.6 },
+      name: "Worldview Score",
+    }];
+  } else {
+    // keep the primary (0-100) axis alive so the overlaying benchmark axis still renders
+    coreTraces = [{ x: [d.dates[0]], y: [null], mode: "lines", showlegend: false, hoverinfo: "skip" }];
+    const note = document.createElement("p");
+    note.className = "dim";
+    note.textContent = "Not enough Worldview Score history yet (fewer than 2 dated points); benchmarks are still shown.";
+    document.getElementById("score-chart").before(note);
+  }
 
   // Block-scores chart (separate)
-  WVOverlays.plot("blocks-chart",
+  if (Math.max(nn(d.valuation), nn(d.sentiment), nn(d.macro_risk)) < 2) {
+    document.getElementById("blocks-chart").innerHTML = NOHIST;
+    document.getElementById("blocks-chart").style.height = "auto";
+  } else WVOverlays.plot("blocks-chart",
     [
       { x: d.dates, y: d.valuation,  mode: "lines", name: "Valuation",  line: { color: "#1a6cb0" } },
       { x: d.dates, y: d.sentiment,  mode: "lines", name: "Sentiment",  line: { color: "#d68910" } },
