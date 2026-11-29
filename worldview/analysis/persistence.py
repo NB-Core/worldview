@@ -581,7 +581,11 @@ def _label(metric: Metric) -> str:
         k = text.find(ch)
         if k != -1:
             cut = min(cut, k)
-    text = text[:cut].strip()[:60].strip()
+    text = text[:cut].strip()
+    if len(text) > 60:
+        head = text[:60]
+        k = head.rfind(" ")
+        text = (head[:k] if k >= 30 else head).rstrip(" ,:;-—") + "…"
     return text or metric.id
 
 

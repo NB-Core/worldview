@@ -78,7 +78,7 @@ def test_persistence_json_current_episode(client):
 
 def test_events_json_structure(client):
     body = client.get("/api/events.json").json()
-    assert set(body) == {"events", "drawdowns"}
+    assert set(body) == {"events", "drawdowns", "error"}
     assert body["events"], "curated events.yaml should be exposed"
     assert {"id", "label", "kind", "start", "end", "region", "note"} <= set(body["events"][0])
     assert [d["id"] for d in body["drawdowns"]] == ["sp500_close"]
@@ -145,3 +145,100 @@ def test_cache_invalidates_when_db_changes(client, db_file):
     db = Database(db_file)
     db.upsert_observations("vix", pd.Series([1.0], index=pd.to_datetime(["2026-11-02"])))
     assert main._persistence_body() is not first
+
+
+# ── hardening ─────────────────────────────────────────────────────────────────
+
+
+def _make_db(path: Path, seed: int = 1) -> None:
+    by_id = {m.id: m for m in load_metrics()}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = Database(path)
+    db.init_schema()
+    db.upsert_metrics([by_id["vix"]])
+    db.upsert_observations("vix", _series(600, seed, True))
+
+
+def test_cache_sees_uncheckpointed_wal_commit(client, db_file):
+    """Committed writes can sit in -wal without touching the main file."""
+    import sqlite3
+
+    from worldview.webapp import main
+    first = main._persistence_body()
+    w = sqlite3.connect(db_file)
+    try:
+        w.execute("PRAGMA journal_mode=WAL")
+        w.execute("PRAGMA wal_autocheckpoint=0")
+        w.commit()
+        before = main._persistence_body()
+        w.execute("INSERT OR REPLACE INTO observations (metric_id, date, value) "
+                  "VALUES ('vix', '2026-11-02', 1.0)")
+        w.commit()
+        assert Path(str(db_file) + "-wal").exists()
+        after = main._persistence_body()
+        assert after is not before and after != first
+        assert b"2026-11-02" in after
+    finally:
+        w.close()
+
+
+def test_special_characters_in_db_path(tmp_path, monkeypatch):
+    weird = tmp_path / "dir with ? and # and %25" / "wv?x#y.db"
+    _make_db(weird)
+    monkeypatch.setenv("WORLDVIEW_DB_PATH", str(weird))
+    from worldview.webapp import main
+    body = TestClient(main.app).get("/api/persistence.json").json()
+    assert body["error"] is None
+    assert any(m["id"] == "vix" for m in body["metrics"])
+
+
+def test_switching_db_path_between_requests(tmp_path, monkeypatch):
+    from worldview.webapp import main
+    c = TestClient(main.app)
+    a, b = tmp_path / "a.db", tmp_path / "b.db"
+    _make_db(a)
+    monkeypatch.setenv("WORLDVIEW_DB_PATH", str(a))
+    assert c.get("/api/persistence.json").json()["metrics"]
+    monkeypatch.setenv("WORLDVIEW_DB_PATH", str(tmp_path / "none.db"))
+    assert c.get("/api/persistence.json").json()["metrics"] == []
+    _make_db(b)
+    monkeypatch.setenv("WORLDVIEW_DB_PATH", str(b))
+    assert c.get("/api/persistence.json").json()["metrics"]
+
+
+def test_config_touch_forces_recompute(client, tmp_path, monkeypatch):
+    import shutil
+
+    from worldview import config as cfg
+    from worldview.webapp import main
+    cdir = tmp_path / "cfg"
+    shutil.copytree(cfg.config_dir(), cdir)
+    monkeypatch.setenv("WORLDVIEW_CONFIG_DIR", str(cdir))
+    first = main._persistence_body()
+    assert main._persistence_body() is first
+    f = cdir / "persistence.yaml"
+    st = f.stat()
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    assert main._persistence_body() is not first
+
+
+def test_readonly_connection_rejects_writes(db_file):
+    import sqlite3
+    conn = sqlite3.connect(db_file.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute("INSERT INTO observations (metric_id, date, value) VALUES ('vix','2030-01-01',1)")
+    finally:
+        conn.close()
+
+
+def test_corrupt_db_reports_error(tmp_path, monkeypatch):
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"this is not a sqlite database" * 50)
+    monkeypatch.setenv("WORLDVIEW_DB_PATH", str(bad))
+    from worldview.webapp import main
+    r = TestClient(main.app).get("/api/persistence.json")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["metrics"] == []
+    assert body["error"] and "database read failed" in body["error"]

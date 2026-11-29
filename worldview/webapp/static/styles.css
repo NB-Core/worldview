@@ -219,5 +219,11 @@ code { font-family: ui-monospace, monospace; background: #f0f0e8; padding: 1px 4
 .inline-control select { max-width: calc(100vw - 110px); }
 .persistence .stale-note { display: block; color: var(--caution); font-size: 11px; }
 .picker label.stale { color: #9a9a92; }
-.persistence .stale-note { display: block; color: var(--caution); font-size: 11px; }
-.picker label.stale { color: #9a9a92; }
+/* Running-now: keep the indicator column visible while scrolling sideways. */
+#running-table th:first-child, #running-table td:first-child {
+  position: sticky; left: 0; z-index: 1; background: var(--card); max-width: 200px;
+  box-shadow: 1px 0 0 var(--line);
+}
+#running-table th:first-child { background: #f0f0e8; z-index: 2; }
+#running-table tbody tr:hover td:first-child { background: #f4f4ec; }
+#running-table tbody tr.added td:first-child { background: #e8f1fa; }

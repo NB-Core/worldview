@@ -18,10 +18,10 @@
     { id: "dd20",      label: "S&P 500 drawdowns ≥20%", on: false },
   ];
   const STYLE = {
-    crisis:    { fill: "rgba(214,137,16,0.16)" },
-    recession: { fill: "rgba(110,110,110,0.16)" },
-    dd20:      { fill: "rgba(192,57,43,0.07)" },
-    event:     { line: "rgba(60,60,60,0.55)" },
+    crisis:    { fill: "rgba(214,137,16,0.16)", strip: "rgba(214,137,16,0.85)" },
+    recession: { fill: "rgba(110,110,110,0.16)", strip: "rgba(110,110,110,0.75)" },
+    dd20:      { fill: "rgba(192,57,43,0.07)", strip: "rgba(192,57,43,0.6)" },
+    event:     { line: "rgba(60,60,60,0.55)", fill: "rgba(60,60,60,0.12)" },
   };
   const state = {};
   KINDS.forEach(k => { state[k.id] = k.on; });
@@ -75,8 +75,12 @@
     return [lo, hi];
   }
 
+  let _H = 600;
+  function stripFrac(opts) { return (opts.stripPx || 26) / _H; }
+
   function layer(opts, traces) {
     const shapes = [], x = [], text = [];
+    const strip = !!opts.strip;   // heatmap mode: thin strip track above the plot, no rectangles over the data
     const [lo, hi] = dataRange(traces);
     for (let it of items()) {
       const st = STYLE[it.kind];
@@ -85,26 +89,41 @@
         if (it.end) it = Object.assign({}, it, { start: it.start < lo ? lo : it.start, end: it.end > hi ? hi : it.end });
       }
       if (it.end) {
-        shapes.push({ type: "rect", xref: "x", yref: "paper", x0: it.start, x1: it.end, y0: 0, y1: 1,
-                      fillcolor: st.fill, line: { width: 0 }, layer: "below" });
+        if (strip) {
+          shapes.push({ type: "rect", xref: "x", yref: "y90", x0: it.start, x1: it.end, y0: 0.1, y1: 0.9,
+                        fillcolor: st.strip || st.fill, line: { width: 0 } });
+          for (const d of [it.start, it.end]) {
+            shapes.push({ type: "line", xref: "x", yref: "paper", x0: d, x1: d, y0: 0, y1: 1 - stripFrac(opts),
+                          line: { color: "rgba(40,40,40,0.35)", width: 0.7, dash: "dot" } });
+          }
+        } else {
+          shapes.push({ type: "rect", xref: "x", yref: "paper", x0: it.start, x1: it.end, y0: 0, y1: 1,
+                        fillcolor: st.fill, line: { width: 0 }, layer: "below" });
+        }
         // several hover anchors along the span so the label is easy to hit
         const a = dayMs(it.start), b = dayMs(it.end);
         const n = Math.max(2, Math.min(12, Math.round((b - a) / 86400000 / 20) + 2));
         for (let i = 0; i < n; i++) { x.push(iso(a + (b - a) * i / (n - 1))); text.push(it.text); }
       } else {
-        shapes.push({ type: "line", xref: "x", yref: "paper", x0: it.start, x1: it.start, y0: 0, y1: 1,
-                      line: { color: st.line, width: 1, dash: "dot" }, layer: "below" });
+        if (strip) {
+          shapes.push({ type: "line", xref: "x", yref: "y90", x0: it.start, x1: it.start, y0: 0, y1: 1,
+                        line: { color: "rgba(40,40,40,0.8)", width: 1.2 } });
+        } else {
+          shapes.push({ type: "line", xref: "x", yref: "paper", x0: it.start, x1: it.start, y0: 0, y1: 1,
+                        line: { color: st.line, width: 1, dash: "dot" }, layer: "below" });
+        }
         x.push(it.start); text.push(it.text);
       }
     }
     const axisKey = "yaxis90";
     const trace = {
-      type: "scatter", mode: "markers", x, y: x.map(() => 0.985), yaxis: "y90",
+      type: "scatter", mode: "markers", x, y: x.map(() => (strip ? 0.5 : 0.985)), yaxis: "y90",
       marker: { size: 9, opacity: 0, color: "#000" }, text, hovertemplate: "%{text}<extra></extra>",
       showlegend: false, name: "events", cliponaxis: false,
     };
     const axis = { overlaying: opts.baseAxis || "y", range: [0, 1], visible: false,
                    fixedrange: true, showgrid: false, zeroline: false };
+    if (strip) { delete axis.overlaying; axis.domain = [1 - stripFrac(opts), 1]; }
     return { shapes, trace: x.length ? trace : null, axisKey, axis };
   }
 
@@ -112,9 +131,14 @@
     const r = registry.get(divId);
     const el = document.getElementById(divId);
     if (!r || !el) return Promise.resolve();
+    _H = r.layout.height || 600;
     const L = layer(r.opts, r.traces);
     const layout = Object.assign({}, r.layout, { shapes: L.shapes.concat(r.layout.shapes || []) });
     const traces = r.traces.slice();
+    if (r.opts.strip) {
+      layout[L.axisKey] = L.axis;
+      layout.yaxis = Object.assign({}, r.layout.yaxis, { domain: [0, 1 - stripFrac(r.opts)] });
+    }
     if (L.trace) {
       layout[L.axisKey] = L.axis;
       traces.push(L.trace);
@@ -125,6 +149,11 @@
 
   window.WVOverlays = {
     state,
+    unplot(divId) {
+      registry.delete(divId);
+      const el = document.getElementById(divId);
+      if (el && window.Plotly) { try { Plotly.purge(el); } catch (e) { /* ignore */ } }
+    },
     plot(divId, traces, layout, opts) {
       registry.set(divId, { traces, layout, opts: opts || {} });
       return ready.then(() => render(divId));

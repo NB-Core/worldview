@@ -18,6 +18,7 @@ Bind to 127.0.0.1 only:
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 from datetime import date
@@ -50,6 +51,7 @@ from ..config import (
 from ..snapshot import run_snapshot
 from ..store import Database
 
+log = logging.getLogger(__name__)
 PKG_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(PKG_DIR / "templates"))
 
@@ -326,43 +328,83 @@ def _stat_sig(path: Path) -> tuple[int, int] | None:
     return (st.st_mtime_ns, st.st_size)
 
 
+def _wal_sig(path: Path) -> tuple[int, int] | None:
+    """Like _stat_sig, but an empty/missing WAL is the same thing (a first
+    read-only open of a WAL database creates an empty `-wal` file)."""
+    st = _stat_sig(path)
+    return st if st and st[1] > 0 else None
+
+
 def _persist_signature() -> tuple:
-    """Cache key: DB file (mtime, size) + mtimes of the four config files."""
+    """Cache key: DB file + its `-wal` sidecar (mtime, size) + config file mtimes.
+
+    The DB runs in WAL mode, so committed writes can sit in `-wal` without
+    touching the main file until a checkpoint.
+    """
     cdir = config_dir()
     dbp = db_path()
-    sig = [str(dbp), _stat_sig(dbp), str(cdir)]
+    # `-shm` is deliberately NOT part of the key: every reader (including ours)
+    # bumps its mtime, which would defeat the cache. `-wal` grows on commits.
+    sig = [str(dbp), _stat_sig(dbp), _wal_sig(Path(str(dbp) + "-wal")), str(cdir)]
     for name in _PERSIST_CONFIG_FILES:
         st = _stat_sig(cdir / name)
         sig.append(st[0] if st else None)
     return tuple(sig)
 
 
-def _readonly_loader(path: Path):
-    """Return load_series(metric_id) -> float Series, opening SQLite read-only.
+class _ReadOnlyLoader:
+    """load_series(metric_id) over a read-only SQLite connection.
 
-    A missing DB file (or one without an `observations` table) yields empty
-    series; nothing is ever created or written.
+    A missing DB file yields empty series (nothing is created). Any
+    sqlite3.Error is logged and recorded in `.errors` rather than being
+    silently reported as "no data".
     """
-    empty = pd.Series(dtype=float, index=pd.DatetimeIndex([]))
-    if not path.is_file():
-        return lambda _mid: empty.copy()
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
 
-    def load(metric_id: str) -> pd.Series:
+    def __init__(self, path: Path) -> None:
+        self.errors: list[str] = []
+        self._empty = pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+        self._conn: sqlite3.Connection | None = None
+        if not path.is_file():
+            return
         try:
-            rows = conn.execute(
+            self._conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+        except sqlite3.Error as e:
+            self._fail(e)
+
+    def _fail(self, e: Exception) -> None:
+        msg = f"database read failed: {e}"
+        log.error(msg)
+        if msg not in self.errors:
+            self.errors.append(msg)
+
+    def __call__(self, metric_id: str) -> pd.Series:
+        if self._conn is None:
+            return self._empty.copy()
+        try:
+            rows = self._conn.execute(
                 "SELECT date, value FROM observations WHERE metric_id = ? ORDER BY date",
                 (metric_id,),
             ).fetchall()
-        except sqlite3.Error:
-            return empty.copy()
+        except sqlite3.Error as e:
+            self._fail(e)
+            return self._empty.copy()
         if not rows:
-            return empty.copy()
+            return self._empty.copy()
         idx = pd.to_datetime([r[0] for r in rows])
         return pd.Series([float(r[1]) for r in rows], index=idx, name=metric_id)
 
-    load.close = conn.close  # type: ignore[attr-defined]
-    return load
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    @property
+    def error(self) -> str | None:
+        return "; ".join(self.errors) or None
+
+
+def _readonly_loader(path: Path) -> _ReadOnlyLoader:
+    return _ReadOnlyLoader(path)
 
 
 def _cached(name: str, builder):
@@ -394,9 +436,8 @@ def _persistence_body() -> bytes:
             payload = persistence.build_persistence_payload(
                 load, load_metrics(), load_fields(), load_persistence_config(), load_events())
         finally:
-            close = getattr(load, "close", None)
-            if close:
-                close()
+            load.close()
+        payload["error"] = load.error
         return json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
 
     return _cached("persistence", build)
@@ -422,10 +463,8 @@ def _events_body() -> bytes:
                     ],
                 })
         finally:
-            close = getattr(load, "close", None)
-            if close:
-                close()
-        return json.dumps({"events": _events_payload_items(), "drawdowns": dds},
+            load.close()
+        return json.dumps({"events": _events_payload_items(), "drawdowns": dds, "error": load.error},
                           allow_nan=False, separators=(",", ":")).encode()
 
     return _cached("events", build)
@@ -460,7 +499,5 @@ def persistence_prices_json(ids: str = "") -> Response:
                 series.append({"id": mid, "dates": [d.date().isoformat() for d in s.index],
                                "values": [_safe(v) for v in s.values]})
     finally:
-        close = getattr(load, "close", None)
-        if close:
-            close()
-    return JSONResponse({"series": series})
+        load.close()
+    return JSONResponse({"series": series, "error": load.error})

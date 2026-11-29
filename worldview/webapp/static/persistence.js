@@ -6,7 +6,7 @@
   const CAT_LABEL = { valuation: "Valuation", sentiment: "Sentiment", breadth: "Breadth", macro: "Macro", geo: "Geopolitics", energy: "Energy" };
   const RED = "192,57,43", BLUE = "26,108,176", PURPLE = "108,52,131";
   const PALETTE = ["#1a6cb0", "#c0392b", "#2e7d32", "#8e44ad", "#d68910", "#16a085", "#5d6d7e", "#a04000", "#2874a6", "#7d3c98"];
-  const DEFAULT_IDS = ["buffett_indicator", "shiller_cape_us", "vix", "aaii_bull_bear_spread", "xlk_xlu_ratio", "gpr_daily"];
+  const DEFAULT_IDS = ["us_market_cap_gdp", "shiller_cape_us", "vix", "aaii_bull_bear_spread", "xlk_xlu_ratio", "gpr_daily"];
   const LS_KEY = "wv_persistence_ids";
   let P = null;
 
@@ -15,6 +15,11 @@
   function fmtDur(d) { return d > 365 ? fmtInt(d) + " d (" + (d / 365.25).toFixed(1) + " y)" : fmtInt(d) + " d"; }
   function fmtPct(f) { return f == null ? "—" : (f >= 0 ? "+" : "") + (f * 100).toFixed(1) + "%"; }
   function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+  function trunc(t, n) {
+    if (t.length <= n) return t;
+    const head = t.slice(0, n), k = head.lastIndexOf(" ");
+    return (k >= n * 0.5 ? head.slice(0, k) : head).replace(/[ ,:;\-\u2014]+$/, "") + "\u2026";
+  }
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
   const metricsById = () => Object.fromEntries(P.metrics.map(m => [m.id, m]));
@@ -37,7 +42,7 @@
                                               title: p.ytitle ? { text: p.ytitle, font: { size: 10 } } : undefined,
                                               tickvals: p.tickvals, fixedrange: true, tickfont: { size: 10 } }, p.yaxis || {});
       p.traces.forEach(t => traces.push(Object.assign({}, t, { xaxis: "x", yaxis: ref })));
-      (p.shapes || []).forEach(sh => layout.shapes.push(Object.assign({}, sh, { yref: sh.yref === "PANEL" ? ref : sh.yref })));
+      (p.shapes || []).forEach(sh => layout.shapes.push(Object.assign({}, sh, { yref: sh.yref === "PANEL" ? ref : (sh.yref === "PANELD" ? ref + " domain" : sh.yref) })));
       layout.annotations.push({ xref: "paper", yref: "paper", x: 0.004, y: hi - 0.004, xanchor: "left", yanchor: "top",
                                 text: esc(p.title), showarrow: false, font: { size: 11, color: "#333" },
                                 bgcolor: "rgba(255,255,255,0.75)" });
@@ -49,7 +54,7 @@
 
   function episodeShapes(episodes, color, ongoingAlpha, alpha, extra) {
     return (episodes || []).map(e => Object.assign({
-      type: "rect", xref: "x", yref: "PANEL", x0: e.start, x1: e.exit || e.end, y0: 0, y1: 1,
+      type: "rect", xref: "x", yref: "PANELD", x0: e.start, x1: e.exit || e.end, y0: 0, y1: 1,
       fillcolor: "rgba(" + color + "," + (e.ongoing ? ongoingAlpha : alpha) + ")", line: { width: 0 }, layer: "below",
     }, extra || {}));
   }
@@ -133,7 +138,7 @@
     if (!H.rows.length) { el.innerHTML = '<p class="dim" style="padding:24px">No data.</p>'; return; }
     const ylab = H.rows.map(r => r.label + (r.transform === "yoy_return" ? " (1Y return)" : ""));
     const ytxt = ylab.map((t, i) => {
-      const short = t.length > 46 ? t.slice(0, 45) + "\u2026" : t;
+      const short = esc(trunc(t, 44));
       return H.rows[i].stale || (metricsById()[H.rows[i].id] || {}).stale ? '<span style="color:#aaa">' + short + "</span>" : short;
     });
     const ypos = ylab.map((_, i) => i);
@@ -148,18 +153,18 @@
         start = i + 1;
       }
     });
-    const rowH = 13;
-    const h = H.rows.length * rowH + 60;
+    const rowH = 15;
+    const h = H.rows.length * rowH + 90;
     el.style.height = h + "px";
-    const trace = { type: "heatmap", x: H.dates, y: ypos, text: ylab.map(t => H.dates.map(() => t)), z: H.rows.map(r => r.z), zmin: 0, zmax: 100, hoverongaps: false,
+    const trace = { type: "heatmap", x: H.dates, y: ypos, text: ylab.map(t => H.dates.map(() => esc(t))), z: H.rows.map(r => r.z), zmin: 0, zmax: 100, hoverongaps: false,
       colorscale: [[0, "#2166ac"], [0.25, "#92c5de"], [0.5, "#f7f7f7"], [0.75, "#f4a582"], [1, "#b2182b"]],
       colorbar: { title: { text: "pct", side: "top" }, thickness: 10, len: 0.25, y: 1, yanchor: "top", x: 1.06, tickvals: [0, 50, 100] },
       hovertemplate: "%{text}<br>%{x|%Y-%m-%d}<br>percentile %{z:.0f}<extra></extra>" };
-    const layout = { height: h, margin: { l: 255, r: 120, t: 6, b: 34 }, shapes, annotations: ann,
+    const layout = { height: h, margin: { l: 290, r: 120, t: 6, b: 34 }, shapes, annotations: ann,
       yaxis: { tickmode: "array", tickvals: ypos, ticktext: ytxt, range: [H.rows.length - 0.5, -0.5],
-               tickfont: { size: 9 }, automargin: false, fixedrange: true, showgrid: false, zeroline: false },
+               tickfont: { size: 10 }, automargin: false, fixedrange: true, showgrid: false, zeroline: false },
       xaxis: { type: "date" } };
-    WVOverlays.plot("heatmap", [trace], layout, { baseAxis: "y" });
+    WVOverlays.plot("heatmap", [trace], layout, { baseAxis: "y", strip: true, stripPx: 26 });
   }
 
   // ── Compare ───────────────────────────────────────────────────────────────
@@ -214,6 +219,7 @@
   function renderCompare() {
     const el = $("compare"), by = metricsById();
     if (!selIds.length) {
+      WVOverlays.unplot("compare");
       el.style.height = "120px";
       el.innerHTML = '<p class="dim" style="padding:24px">Select indicators on the left, or click a row in &ldquo;Running now&rdquo;.</p>';
       return;
@@ -239,9 +245,10 @@
     if (!cs.length) { $("curve").innerHTML = '<p class="dim" style="padding:24px">No curve data.</p>'; $("curve").style.height = "80px"; return; }
     const lines = cs.map(c => {
       const cur = c.current, last = cur.last_episode;
+      if (!cur.inverted && !last) return "<div><strong>" + esc(c.label) + ":</strong> no inversion in the sample.</div>";
       if (cur.inverted) return "<div><strong>" + esc(c.label) + ":</strong> inverted for " + fmtDur(cur.days_inverted) + ".</div>";
       return "<div><strong>" + esc(c.label) + ":</strong> positive again for " + fmtDur(cur.days_since_last_end || 0) +
-        (last ? "; last inversion lasted " + fmtDur(last.duration_days) + " (" + esc(last.start) + " → " + esc(last.end) + ")." : "; no inversion in the sample.") + "</div>";
+        "; last inversion lasted " + fmtDur(last.duration_days) + " (" + esc(last.start) + " \u2192 " + esc(last.end) + ").</div>";
     });
     $("curve-text").innerHTML = lines.join("");
     const shapes = [hline(0, "#444", "solid", 1)];
@@ -290,7 +297,7 @@
     if (!R.length) { $("runups").innerHTML = '<p class="dim" style="padding:24px">No data.</p>'; $("runups").style.height = "80px"; return; }
     sel.innerHTML = '<option value="__all">All series</option>' + R.map(r => '<option value="' + esc(r.id) + '">' + esc(r.label) + "</option>").join("");
     const draw = () => {
-      const pick = sel.value, shapes = [hline(2, "#c0392b", "dot", 1)], traces = [];
+      const pick = sel.value, shapes = [hline(2, "#c0392b", "dash", 2)], traces = [];
       R.forEach((r, i) => {
         if (pick !== "__all" && pick !== r.id) return;
         const col = PALETTE[i % PALETTE.length];
@@ -300,8 +307,8 @@
         const a = pick === "__all" ? 0.07 : 0.18;
         episodeShapes(r.episodes, rgb, a * 1.6, a).forEach(s => shapes.push(s));
       });
-      stacked("runups", [{ title: "Trailing 2-year return (log scale)  \u2014  dotted = +100%", traces, shapes,
-        yaxis: { type: "log", tickvals: [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64], ticktext: ["-75%", "-50%", "0%", "+100%", "+300%", "+700%", "+1,500%", "+3,100%", "+6,300%"] } }],
+      stacked("runups", [{ title: "Trailing 2-year return (log scale)  \u2014  dashed = +100%", traces, shapes,
+        yaxis: { type: "log", tickvals: [0.25, 0.5, 1, 2, 4, 11, 31], ticktext: ["\u221275%", "\u221250%", "0%", "+100%", "+300%", "+1000%", "+3000%"], tickfont: { size: 10 }, showgrid: true, gridcolor: "#eee" } }],
         { panelHeight: 340, legend: true });
     };
     sel.addEventListener("change", draw);
@@ -338,7 +345,9 @@
       (await r.json()).series.forEach(s => { prices[s.id] = s; });
     } catch (e) { /* tables only */ }
     wrap.innerHTML = dds.map((d, i) => {
-      const rows = d.items.map(x => "<tr><td>" + esc(x.peak) + "</td><td>" + esc(x.trough) + "</td><td>" +
+      const first = prices[d.id] && prices[d.id].dates[0];
+      const rows = d.items.map(x => "<tr><td>" + esc(x.peak) +
+        (first && x.peak === first ? ' <span class="dim">(start of data \u2014 actual peak may be earlier)</span>' : "") + "</td><td>" + esc(x.trough) + "</td><td>" +
         (x.recovery ? esc(x.recovery) : '<span class="dim">not recovered</span>') + '</td><td class="num">' +
         (x.depth * 100).toFixed(1) + "%</td><td>" + (x.bear ? "bear (≥20%)" : "correction") + "</td></tr>").join("");
       return '<div class="dd-block"><h3>' + esc(d.label) + '</h3><div id="dd-chart-' + i + '" class="chart" style="height:340px"></div>' +
@@ -376,7 +385,9 @@
       const box = $("p-error"); box.hidden = false; box.textContent = "Could not load persistence data: " + e.message; return;
     }
     $("p-asof").textContent = P.asof || "no data";
-    if (!P.metrics.length) {
+    if (P.error) {
+      const box = $("p-error"); box.hidden = false; box.textContent = "Database problem: " + P.error;
+    } else if (!P.metrics.length) {
       const box = $("p-error"); box.hidden = false; box.textContent = "No data in the database yet — run a snapshot first.";
     }
     initPicker();
