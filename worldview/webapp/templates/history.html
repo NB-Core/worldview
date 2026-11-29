@@ -14,7 +14,9 @@
     secondary axis.
   </p>
 
-  <div class="overlay-controls">
+  <div id="event-toggles" class="event-toggles"></div>
+
+  <div class="overlay-controls" id="benchmark-controls">
     <strong>Overlay benchmarks:</strong>
     <label><input type="checkbox" data-id="sp500_close"   checked> S&P 500</label>
     <label><input type="checkbox" data-id="nasdaq_close"  checked> Nasdaq</label>
@@ -33,7 +35,9 @@
   <div id="blocks-chart" style="height: 420px;"></div>
 </section>
 
+<script src="/static/overlays.js"></script>
 <script>
+WVOverlays.mount("#event-toggles");
 const OVERLAY_COLORS = {
   sp500_close:    "#1a6cb0",
   nasdaq_close:   "#8e44ad",
@@ -69,7 +73,7 @@ let overlayTraces = {};   // id → trace object
 
 function redraw() {
   const traces = [...coreTraces, ...Object.values(overlayTraces)];
-  Plotly.react("score-chart", traces, buildScoreLayout(), { responsive: true });
+  WVOverlays.plot("score-chart", traces, buildScoreLayout(), { baseAxis: "y" });
 }
 
 async function fetchOverlay(id) {
@@ -105,7 +109,7 @@ async function init() {
   }];
 
   // Block-scores chart (separate)
-  Plotly.newPlot("blocks-chart",
+  WVOverlays.plot("blocks-chart",
     [
       { x: d.dates, y: d.valuation,  mode: "lines", name: "Valuation",  line: { color: "#1a6cb0" } },
       { x: d.dates, y: d.sentiment,  mode: "lines", name: "Sentiment",  line: { color: "#d68910" } },
@@ -121,12 +125,12 @@ async function init() {
       ],
       legend: { orientation: "h", x: 0, y: 1.1 },
     },
-    { responsive: true });
+    { baseAxis: "y" });
 
   // Initial render with no overlays, then load defaults.
   redraw();
 
-  document.querySelectorAll(".overlay-controls input[type=checkbox]").forEach(cb => {
+  document.querySelectorAll("#benchmark-controls input[type=checkbox]").forEach(cb => {
     cb.addEventListener("change", async () => {
       const id = cb.dataset.id;
       if (cb.checked) {

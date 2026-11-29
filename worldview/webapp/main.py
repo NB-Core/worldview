@@ -7,28 +7,42 @@ Routes:
     GET  /api/metric/{id}.json — Metric history as JSON
     POST /api/refresh          — Run a snapshot (cadence query param)
 
+    GET  /persistence          — How long indicators stay extreme (display-only)
+    GET  /api/persistence.json — Persistence payload (read-only DB access)
+    GET  /api/events.json      — Curated crises/events + S&P/Stoxx drawdowns
+
 Bind to 127.0.0.1 only:
     uvicorn worldview.webapp.main:app --host 127.0.0.1 --port 8000 --reload
 """
 
 from __future__ import annotations
 
+import json
+import sqlite3
+import threading
 from datetime import date
 from pathlib import Path
 
+import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.gzip import GZipMiddleware
 
+from ..analysis import persistence
 from ..analysis.composite import field_scores, worldview_score
 from ..analysis.history import current_streak, historical_overall_score
 from ..analysis.legacy import legacy_scores
 from ..analysis.scoring import score_metric
 from ..analysis.transparency import field_details
 from ..config import (
+    config_dir,
+    db_path,
+    load_events,
     load_fields,
     load_metrics,
+    load_persistence_config,
     load_score_weights,
     load_sentiment_mode,
     load_settings,
@@ -40,6 +54,8 @@ PKG_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(PKG_DIR / "templates"))
 
 app = FastAPI(title="Worldview", version="0.1.0")
+# The persistence payload is several MB of JSON; everything else is tiny.
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.mount("/static", StaticFiles(directory=str(PKG_DIR / "static")), name="static")
 
 
@@ -293,3 +309,158 @@ def refresh(cadence: str = "daily") -> JSONResponse:
             "worldview_score": result.worldview,
         }
     )
+
+
+# ── persistence view (display-only, strictly read-only DB access) ─────────────
+
+_PERSIST_CONFIG_FILES = ("metrics.yaml", "fields.yaml", "persistence.yaml", "events.yaml")
+_cache_lock = threading.Lock()
+_cache: dict[str, tuple[tuple, object]] = {}
+
+
+def _stat_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _persist_signature() -> tuple:
+    """Cache key: DB file (mtime, size) + mtimes of the four config files."""
+    cdir = config_dir()
+    dbp = db_path()
+    sig = [str(dbp), _stat_sig(dbp), str(cdir)]
+    for name in _PERSIST_CONFIG_FILES:
+        st = _stat_sig(cdir / name)
+        sig.append(st[0] if st else None)
+    return tuple(sig)
+
+
+def _readonly_loader(path: Path):
+    """Return load_series(metric_id) -> float Series, opening SQLite read-only.
+
+    A missing DB file (or one without an `observations` table) yields empty
+    series; nothing is ever created or written.
+    """
+    empty = pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+    if not path.is_file():
+        return lambda _mid: empty.copy()
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+
+    def load(metric_id: str) -> pd.Series:
+        try:
+            rows = conn.execute(
+                "SELECT date, value FROM observations WHERE metric_id = ? ORDER BY date",
+                (metric_id,),
+            ).fetchall()
+        except sqlite3.Error:
+            return empty.copy()
+        if not rows:
+            return empty.copy()
+        idx = pd.to_datetime([r[0] for r in rows])
+        return pd.Series([float(r[1]) for r in rows], index=idx, name=metric_id)
+
+    load.close = conn.close  # type: ignore[attr-defined]
+    return load
+
+
+def _cached(name: str, builder):
+    sig = _persist_signature()
+    with _cache_lock:
+        hit = _cache.get(name)
+        if hit and hit[0] == sig:
+            return hit[1]
+    value = builder()
+    with _cache_lock:
+        _cache[name] = (sig, value)
+    return value
+
+
+def _events_payload_items() -> list[dict]:
+    return [
+        {"id": ev.id, "label": ev.label, "kind": ev.kind,
+         "start": ev.start.isoformat(),
+         "end": ev.end.isoformat() if ev.end else None,
+         "region": ev.region, "note": ev.note}
+        for ev in load_events()
+    ]
+
+
+def _persistence_body() -> bytes:
+    def build() -> bytes:
+        load = _readonly_loader(db_path())
+        try:
+            payload = persistence.build_persistence_payload(
+                load, load_metrics(), load_fields(), load_persistence_config(), load_events())
+        finally:
+            close = getattr(load, "close", None)
+            if close:
+                close()
+        return json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+
+    return _cached("persistence", build)
+
+
+def _events_body() -> bytes:
+    def build() -> bytes:
+        cfg = load_persistence_config()
+        load = _readonly_loader(db_path())
+        try:
+            dds = []
+            for did in cfg.drawdown_series:
+                s = load(did)
+                if len(s) < 2:
+                    continue
+                dds.append({
+                    "id": did,
+                    "items": [
+                        {"peak": d.peak.isoformat(), "trough": d.trough.isoformat(),
+                         "recovery": d.recovery.isoformat() if d.recovery else None,
+                         "depth": _safe(d.depth), "bear": d.bear}
+                        for d in persistence.drawdowns(s, cfg.drawdown_min_depth)
+                    ],
+                })
+        finally:
+            close = getattr(load, "close", None)
+            if close:
+                close()
+        return json.dumps({"events": _events_payload_items(), "drawdowns": dds},
+                          allow_nan=False, separators=(",", ":")).encode()
+
+    return _cached("events", build)
+
+
+@app.get("/persistence", response_class=HTMLResponse)
+def persistence_page(request: Request) -> HTMLResponse:
+    return TEMPLATES.TemplateResponse(request, "persistence.html", {})
+
+
+@app.get("/api/persistence.json")
+def persistence_json() -> Response:
+    return Response(_persistence_body(), media_type="application/json")
+
+
+@app.get("/api/events.json")
+def events_json() -> Response:
+    return Response(_events_body(), media_type="application/json")
+
+
+@app.get("/api/persistence_prices.json")
+def persistence_prices_json(ids: str = "") -> Response:
+    """Daily closes of the configured drawdown series (read-only; for the drawdown chart)."""
+    allowed = set(load_persistence_config().drawdown_series)
+    wanted = [i.strip() for i in ids.split(",") if i.strip() in allowed]
+    load = _readonly_loader(db_path())
+    try:
+        series = []
+        for mid in wanted:
+            s = load(mid)
+            if len(s):
+                series.append({"id": mid, "dates": [d.date().isoformat() for d in s.index],
+                               "values": [_safe(v) for v in s.values]})
+    finally:
+        close = getattr(load, "close", None)
+        if close:
+            close()
+    return JSONResponse({"series": series})
