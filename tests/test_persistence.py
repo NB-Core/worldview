@@ -141,8 +141,8 @@ def test_raw_threshold_low_and_merge():
     m = merged[0]
     assert m.start == date(2020, 1, 10) and m.exit == date(2020, 3, 20)
     assert m.duration_days == 70 and m.n_obs == 3 and m.peak == -2
-    assert m.excess_area == pytest.approx(10 + 10 + 1 * 39)  # 1*10+2*5 + 1*(Feb10->Mar20)
-    # gap 5 -> not merged with 3-day gap? first gap is 5 days (Jan20->Jan25 exit)
+    # (1*10 + 2*5) from the first episode + 1*39 (Feb 10 -> Mar 20) from the second
+    assert m.excess_area == pytest.approx(10 + 10 + 1 * 39)
     assert not m.ongoing
 
 
@@ -179,8 +179,8 @@ def test_ranks_ties_and_exclusions():
 
 
 def test_conditional_outlook_with_missing_horizon():
-    ref = ser(["2010-01-01", "2010-06-01", "2011-01-01", "2020-01-01"],
-              [100, 110, 150, 200])
+    ref = ser(["2010-01-31", "2010-05-02", "2010-08-01", "2011-01-01", "2020-01-01"],
+              [100, 100, 110, 150, 200])
     hist = [
         ep("2010-01-01", "2010-12-31", 364),
         ep("2005-01-01", "2005-01-11", 10),  # too short
@@ -191,9 +191,9 @@ def test_conditional_outlook_with_missing_horizon():
     row = out["rows"][0]
     assert row["reached_at"] == date(2010, 1, 31)
     assert row["remaining_days"] == 334
-    # base = 2010-01-01 (100); +91d -> 2010-05-02 -> last obs 2010-01-01 => 0 return
+    # base = 2010-01-31 (100); +91d -> 2010-05-02 (100) => 0 return
     assert row["forward"][91] == pytest.approx(0.0)
-    # +182d -> 2010-08-01 -> last obs 2010-06-01 (110)
+    # +182d -> 2010-08-01 (110)
     assert row["forward"][182] == pytest.approx(0.10)
     assert row["forward"][6000] is None
     assert out["forward"][6000] == {"median": None, "n": 0}
@@ -407,3 +407,190 @@ def test_payload_empty_inputs():
         [_metric("vix")], {}, PersistenceConfig(), [])
     json.dumps(payload, allow_nan=False)
     assert payload["asof"] is None and payload["metrics"] == [] and payload["syndrome"] is None
+
+
+# ── review follow-ups ─────────────────────────────────────────────────────────
+
+
+def test_rolling_return_stale_base_is_nan():
+    s = ser(["2000-01-01", "2020-01-01"], [100, 200])
+    assert rolling_return(s, 365).isna().all()
+    s2 = ser(["2019-01-01", "2020-01-01"], [100, 200])
+    assert rolling_return(s2, 365).iloc[1] == pytest.approx(1.0)
+    # base 20 days older than the window target is stale with the default guard
+    s3 = ser(["2018-12-12", "2020-01-01"], [100, 200])
+    assert np.isnan(rolling_return(s3, 365).iloc[1])
+    assert rolling_return(s3, 365, max_gap_days=30).iloc[1] == pytest.approx(1.0)
+
+
+def test_outlook_stale_reference_lookup_is_missing():
+    ref = ser(["2010-01-01", "2012-01-01"], [100, 150])
+    hist = [ep("2010-01-01", "2010-12-31", 364)]
+    out = conditional_outlook(ep("2019-01-01", None, 30), hist, ref, (91,))
+    # reached_at 2010-01-31: latest reference obs (2010-01-01) is 30 days old -> missing
+    assert out["rows"][0]["forward"][91] is None
+
+
+def test_merge_three_boundary_and_ongoing():
+    # episodes: Jan1-Jan2 (exit Jan3), Jan13-Jan14 (exit Jan15), Jan25-Jan26 (exit Jan27),
+    # then Mar1 ongoing. Gaps: 10, 10, 33 days.
+    s = ser(["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-13", "2020-01-14",
+             "2020-01-15", "2020-01-25", "2020-01-26", "2020-01-27", "2020-03-01",
+             "2020-03-05"],
+            [-1, -3, 1, -2, -2, 1, -1, -1, 1, -4, -5])
+    assert len(raw_threshold_episodes("c", s, 0, "low", 9)) == 4
+    m10 = raw_threshold_episodes("c", s, 0, "low", 10)       # gap == merge gap merges
+    assert len(m10) == 2
+    assert m10[0].start == date(2020, 1, 1) and m10[0].exit == date(2020, 1, 27)
+    assert m10[0].n_obs == 6 and m10[0].peak == -3 and m10[0].duration_days == 26
+    m40 = raw_threshold_episodes("c", s, 0, "low", 40)       # merge with ongoing last
+    assert len(m40) == 1 and m40[0].ongoing and m40[0].exit is None
+    assert m40[0].end == date(2020, 3, 5) and m40[0].duration_days == 64
+    assert m40[0].peak == -5 and m40[0].n_obs == 8
+
+
+def test_drawdown_depth_boundaries():
+    exact = ser(["2020-01-01", "2020-01-02", "2020-01-03"], [100, 90, 100])
+    assert len(drawdowns(exact, 0.10)) == 1                   # depth == -min_depth kept
+    assert drawdowns(exact, 0.11) == []
+    bear = ser(["2020-01-01", "2020-01-02", "2020-01-03"], [100, 80, 100])
+    (d,) = drawdowns(bear, 0.10)
+    assert d.bear                                             # exactly -0.20 is a bear
+    near = ser(["2020-01-01", "2020-01-02", "2020-01-03"], [100, 80.5, 100])
+    assert not drawdowns(near, 0.10)[0].bear
+
+
+def test_outlook_median_over_three_comparables():
+    ref = ser(["2010-01-01", "2012-01-01", "2014-01-01", "2015-01-01", "2016-01-01"],
+              [100, 100, 100, 100, 100])
+    # make the series dense enough that lookups are never stale
+    days = pd.date_range("2010-01-01", "2016-12-31", freq="D")
+    ref = pd.Series(np.linspace(100, 200, len(days)), index=days)
+    hist = [
+        ep("2010-01-01", "2010-03-01", 59),   # remaining 59-20 = 39
+        ep("2012-01-01", "2012-04-01", 91),   # remaining 71
+        ep("2014-01-01", "2014-07-01", 181),  # remaining 161
+        ep("2013-01-01", "2013-01-05", 4),    # too short
+    ]
+    out = conditional_outlook(ep("2019-01-01", None, 20), hist, ref, (91,))
+    assert out["n"] == 3
+    assert out["median_remaining_days"] == 71
+    assert out["forward"][91]["n"] == 3
+    got = sorted(r["forward"][91] for r in out["rows"])
+    assert out["forward"][91]["median"] == pytest.approx(got[1])
+
+
+def _md(**kw):
+    return _metric("m1", **kw)
+
+
+def _dense(n=1500, seed=3):
+    idx = pd.bdate_range("2015-01-01", periods=n)
+    rng = np.random.default_rng(seed)
+    return pd.Series(np.cumsum(rng.normal(0, 1, n)), index=idx)
+
+
+def _flat_payload(metrics, series, fields=None, cfg=None):
+    return build_persistence_payload(lambda mid: series.get(mid, pd.Series(dtype=float)),
+                                     metrics, fields or {}, cfg or PersistenceConfig(), [])
+
+
+def test_per_metric_flag_thresholds_and_skips():
+    s = _dense()
+    ms = [_md(flag_high_pct=95.0, flag_low_pct=0.0 + 5.0),
+          _metric("m2", flag_high_pct=5.0, flag_low_pct=10.0),     # enter_high <= enter_low
+          _metric("m3", flag_high_pct=8.0),                        # exit 8-10 <= 0
+          _metric("m4", flag_low_pct=95.0)]                        # exit 105 >= 100
+    series = {m.id: s for m in ms}
+    p = _flat_payload(ms, series)
+    by = {m["id"]: m for m in p["metrics"]}
+    assert by["m1"]["enter_high"] == 95.0 and by["m1"]["exit_high"] == 85.0
+    assert by["m1"]["enter_low"] == 5.0 and by["m1"]["exit_low"] == 15.0
+    assert by["m2"]["episodes"] == []
+    assert {e["side"] for e in by["m3"]["episodes"]} <= {"low"}
+    assert {e["side"] for e in by["m4"]["episodes"]} <= {"high"}
+    notes = " ".join(p["method"]["notes"])
+    assert "m2" in notes and "m3" in notes and "m4" in notes
+    json.dumps(p, allow_nan=False)
+
+
+def test_breadth_orientation_flips_cheap_and_fearful():
+    n = 400
+    idx = pd.bdate_range("2018-01-01", periods=n)
+    up = pd.Series(np.arange(n, dtype=float), index=idx)          # ends at percentile 100
+    ms = [
+        _metric("exp", Category.VALUATION, Polarity.EXPENSIVE),
+        _metric("chp", Category.VALUATION, Polarity.CHEAP),
+        _metric("grd", Category.SENTIMENT, Polarity.GREEDY),
+        _metric("fea", Category.SENTIMENT, Polarity.FEARFUL),
+    ]
+    fields = {"f": FieldDef(id="f", label="F", valuation=["exp", "chp"],
+                            sentiment=["grd", "fea"])}
+    p = _flat_payload(ms, {m.id: up for m in ms}, fields)
+    by = {b["block"]: b for b in p["breadth"]}
+    # every raw percentile ends at 100: oriented -> expensive/greedy 100, cheap/fearful 0
+    assert by["valuation"]["share"][-1] == pytest.approx(0.5)
+    assert by["sentiment"]["share"][-1] == pytest.approx(0.5)
+    assert by["valuation"]["n"][-1] == 2
+
+
+def test_breadth_episodes_use_hysteresis_and_share_units():
+    n = 300
+    idx = pd.bdate_range("2018-01-01", periods=n)
+    ms = [_metric("a", Category.VALUATION, Polarity.EXPENSIVE),
+          _metric("b", Category.VALUATION, Polarity.EXPENSIVE)]
+    s = pd.Series(np.arange(n, dtype=float), index=idx)
+    fields = {"f": FieldDef(id="f", label="F", valuation=["a", "b"])}
+    cfg = PersistenceConfig(breadth_threshold=75.0, breadth_share=0.5)
+    p = _flat_payload(ms, {"a": s, "b": s}, fields, cfg)
+    (b,) = p["breadth"]
+    assert b["episodes"] and b["current"] is not None and b["current"]["ongoing"]
+    assert b["current"]["peak"] == pytest.approx(1.0)
+
+
+def test_last_date_stale_and_rounding():
+    n = 300
+    idx = pd.bdate_range("2018-01-01", periods=n)
+    fresh = pd.Series(np.random.default_rng(0).normal(size=n), index=idx)
+    old = fresh.iloc[:200]
+    ms = [_metric("fresh"), _metric("old")]
+    p = _flat_payload(ms, {"fresh": fresh, "old": old})
+    by = {m["id"]: m for m in p["metrics"]}
+    assert by["fresh"]["last_date"] == idx[-1].date().isoformat() and not by["fresh"]["stale"]
+    assert by["old"]["stale"] and p["asof"] == idx[-1].date().isoformat()
+    assert all(round(v, 1) == v for v in by["fresh"]["pct"])
+
+
+def test_curve_days_since_last_end_uses_exit():
+    idx = pd.date_range("2020-01-01", periods=60, freq="D")
+    vals = np.ones(60)
+    vals[5:10] = -1.0           # inverted Jan 6..Jan 10, exit Jan 11
+    s = pd.Series(vals, index=idx)
+    cfg = PersistenceConfig(curve_series=("c",))
+    p = build_persistence_payload(lambda mid: s, [], {}, cfg, [])
+    cur = p["curve_inversion"][0]["current"]
+    assert not cur["inverted"]
+    assert cur["days_since_last_end"] == (idx[-1].date() - date(2020, 1, 11)).days
+
+
+def test_breadth_episodes_merge_and_min_duration():
+    # Two metrics; oriented share is 1.0 when both are at the top, 0 when both low.
+    # Pattern (daily): 40d high, 5d low, 40d high, 30d low, 5d high (short), 30d low, 20d high (ongoing)
+    segs = [(40, 1), (5, 0), (40, 1), (30, 0), (5, 1), (30, 0), (20, 1)]
+    level = np.concatenate([np.full(n, v, dtype=float) for n, v in segs])
+    idx = pd.date_range("2020-01-01", periods=len(level), freq="D")
+    base = pd.Series(level, index=idx)
+    ms = [_metric("a", Category.VALUATION, Polarity.EXPENSIVE),
+          _metric("b", Category.VALUATION, Polarity.EXPENSIVE)]
+    fields = {"f": FieldDef(id="f", label="F", valuation=["a", "b"])}
+    cfg = PersistenceConfig(breadth_threshold=50.0)
+    p = _flat_payload(ms, {"a": base, "b": base}, fields, cfg)
+    (b,) = p["breadth"]
+    eps = b["episodes"]
+    assert len(eps) == 2                      # first two merged, 5d blip dropped, ongoing kept
+    assert eps[0]["start"] == "2020-01-01" and eps[0]["duration_days"] == 85
+    assert eps[0]["n_obs"] == 80 and not eps[0]["ongoing"]
+    assert eps[1]["ongoing"] and eps[1]["duration_days"] == 19   # short but ongoing: kept
+    assert all(e["ongoing"] or e["duration_days"] >= 14 for e in eps)
+    assert b["current"]["ongoing"]
+    assert any(note.startswith("Breadth episodes") for note in p["method"]["notes"])

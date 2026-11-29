@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
 import numpy as np
@@ -24,6 +24,10 @@ from .scoring import max_age_days
 _EPOCH = date(1970, 1, 1)
 _CATEGORY_ORDER = ("valuation", "sentiment", "breadth", "macro", "geo", "energy")
 _BLOCKS = ("valuation", "sentiment", "macro_risk")
+RUNUP_MERGE_GAP_DAYS = 30
+_PRICE_MAX_GAP_DAYS = 10
+BREADTH_MERGE_GAP_DAYS = 14
+BREADTH_MIN_DAYS = 14
 
 
 # ── value objects ─────────────────────────────────────────────────────────────
@@ -195,6 +199,37 @@ def detect_episodes(
     return _scan(metric_id, side, days, vals, enter_m, stay_m, dist)
 
 
+def _merge_episodes(eps: list[Episode], side: str, merge_gap_days: int) -> list[Episode]:
+    """Merge consecutive episodes with gap (next.start - prev.exit) <= merge_gap_days.
+
+    n_obs and excess_area are summed (the gap contributes nothing), peak is the
+    extreme, exit/ongoing come from the later episode.
+    """
+    if merge_gap_days <= 0 or len(eps) < 2:
+        return eps
+    merged: list[Episode] = [eps[0]]
+    for nxt in eps[1:]:
+        prev = merged[-1]
+        assert prev.exit is not None
+        if (nxt.start - prev.exit).days <= merge_gap_days:
+            stop = nxt.exit if nxt.exit is not None else nxt.end
+            merged[-1] = Episode(
+                metric_id=prev.metric_id,
+                side=side,
+                start=prev.start,
+                end=nxt.end,
+                exit=nxt.exit,
+                ongoing=nxt.ongoing,
+                duration_days=(stop - prev.start).days,
+                n_obs=prev.n_obs + nxt.n_obs,
+                peak=max(prev.peak, nxt.peak) if side == "high" else min(prev.peak, nxt.peak),
+                excess_area=prev.excess_area + nxt.excess_area,
+            )
+        else:
+            merged.append(nxt)
+    return merged
+
+
 def raw_threshold_episodes(
     metric_id: str,
     series: pd.Series,
@@ -223,29 +258,7 @@ def raw_threshold_episodes(
         m = vals < threshold
         dist = np.maximum(threshold - vals, 0.0)
     eps = _scan(metric_id, side, days, vals, m, m, dist)
-    if merge_gap_days <= 0 or len(eps) < 2:
-        return eps
-    merged: list[Episode] = [eps[0]]
-    for nxt in eps[1:]:
-        prev = merged[-1]
-        assert prev.exit is not None
-        if (nxt.start - prev.exit).days <= merge_gap_days:
-            stop = nxt.exit if nxt.exit is not None else nxt.end
-            merged[-1] = Episode(
-                metric_id=metric_id,
-                side=side,
-                start=prev.start,
-                end=nxt.end,
-                exit=nxt.exit,
-                ongoing=nxt.ongoing,
-                duration_days=(stop - prev.start).days,
-                n_obs=prev.n_obs + nxt.n_obs,
-                peak=max(prev.peak, nxt.peak) if side == "high" else min(prev.peak, nxt.peak),
-                excess_area=prev.excess_area + nxt.excess_area,
-            )
-        else:
-            merged.append(nxt)
-    return merged
+    return _merge_episodes(eps, side, merge_gap_days)
 
 
 # ── ranks and conditional outlook ─────────────────────────────────────────────
@@ -294,7 +307,8 @@ def conditional_outlook(
     duration; remaining_days = exit - reached_at; for each horizon h the forward
     return of ``reference`` (a price series) from the last observation on/before
     reached_at to the last on/before reached_at + h, only if that date lies
-    within the reference data (else missing).
+    within the reference data (else missing). A lookup whose latest observation
+    is more than 10 days old also counts as missing.
 
     Few independent episodes exist since 2008, so this is descriptive: not
     statistically robust and not a forecast.
@@ -310,7 +324,9 @@ def conditional_outlook(
         if last_ref is None:
             return None
         pos = int(np.searchsorted(rdays, day, side="right")) - 1
-        return float(rvals[pos]) if pos >= 0 else None
+        if pos < 0 or day - int(rdays[pos]) > _PRICE_MAX_GAP_DAYS:
+            return None  # no observation, or the latest one is stale
+        return float(rvals[pos])
 
     rows = []
     for e in comps:
@@ -348,7 +364,9 @@ def drawdowns(prices: pd.Series, min_depth: float = 0.10) -> list[Drawdown]:
     """Classic peak -> trough -> recovery episodes, keeping depth <= -min_depth.
 
     An episode runs from a running peak until price first gets back to >= that
-    peak (recovery). Never recovered -> ``recovery=None`` (ongoing).
+    peak (recovery). Never recovered -> ``recovery=None`` (ongoing). A series
+    that starts mid-decline is measured from its first observation (treated as
+    the first peak). Non-positive prices are dropped.
     """
     s = _clean(prices)
     s = s[s > 0]
@@ -378,10 +396,14 @@ def drawdowns(prices: pd.Series, min_depth: float = 0.10) -> list[Drawdown]:
     return out
 
 
-def rolling_return(series: pd.Series, window_days: int) -> pd.Series:
+def rolling_return(
+    series: pd.Series, window_days: int, max_gap_days: int = _PRICE_MAX_GAP_DAYS
+) -> pd.Series:
     """Calendar-window return: value / (last value on/before date - window) - 1.
 
-    NaN where no base observation exists (the first ``window_days`` of history).
+    NaN where no base observation exists (the first ``window_days`` of history)
+    or where the base observation is older than ``window_days + max_gap_days``
+    before the date (stale base across a data gap).
     """
     s = _clean(series)
     if s.empty:
@@ -390,6 +412,7 @@ def rolling_return(series: pd.Series, window_days: int) -> pd.Series:
     vals = s.to_numpy()
     pos = np.searchsorted(days, days - window_days, side="right") - 1
     ok = pos >= 0
+    ok &= (days - window_days - days[np.clip(pos, 0, None)]) <= max_gap_days
     base = np.where(ok, vals[np.clip(pos, 0, None)], np.nan)
     with np.errstate(divide="ignore", invalid="ignore"):
         ret = np.where(ok & (base != 0), vals / base - 1.0, np.nan)
@@ -404,8 +427,10 @@ def acceleration(prices: pd.Series, window: int = 252, step: int = 5) -> pd.Data
     observations of log(price) = a + b*t + c*t^2 (t in calendar years).
     Columns: ``curvature`` = 2c (per year^2), ``tstat`` of c (classical OLS
     standard error), ``slope`` = instantaneous log growth per year at window end
-    (b + 2c*t_end). Windows containing non-positive prices are skipped.
-    A descriptive curvature measure, not a crash-date or timing model.
+    (that is ``b`` when t is measured relative to the window end). Windows
+    containing non-positive prices are skipped. ``tstat`` uses classical OLS
+    standard errors on autocorrelated residuals, so it is NOT a calibrated
+    significance test: read it as a relative signal only. A descriptive curvature measure, not a crash-date or timing model.
     """
     cols = ["curvature", "tstat", "slope"]
     s = _clean(prices)
@@ -488,6 +513,16 @@ def block_breadth(oriented: pd.DataFrame, threshold: float = 75.0) -> pd.DataFra
 # ── JSON-safe serialisation helpers ───────────────────────────────────────────
 
 
+def _r(x: object, nd: int) -> float | None:
+    v = _f(x)
+    return None if v is None else round(v, nd)
+
+
+def _sig(x: object, digits: int = 4) -> float | None:
+    v = _f(x)
+    return None if v is None else float(f"{v:.{digits}g}")
+
+
 def _f(x: object) -> float | None:
     if x is None:
         return None
@@ -495,8 +530,13 @@ def _f(x: object) -> float | None:
     return v if math.isfinite(v) else None
 
 
-def _fl(arr: object) -> list[float | None]:
-    return [_f(x) for x in np.asarray(arr, dtype=float)]
+def _fl(arr: object, nd: int | None = None, sig: int | None = None) -> list[float | None]:
+    a = np.asarray(arr, dtype=float)
+    if sig is not None:
+        return [_sig(x, sig) for x in a]
+    if nd is not None:
+        return [_r(x, nd) for x in a]
+    return [_f(x) for x in a]
 
 
 def _iso(idx: pd.Index) -> list[str]:
@@ -509,7 +549,7 @@ def _ep(e: Episode) -> dict:
         "start": e.start.isoformat(), "end": e.end.isoformat(),
         "exit": e.exit.isoformat() if e.exit else None,
         "ongoing": e.ongoing, "duration_days": int(e.duration_days),
-        "n_obs": int(e.n_obs), "peak": _f(e.peak), "excess_area": _f(e.excess_area),
+        "n_obs": int(e.n_obs), "peak": _sig(e.peak), "excess_area": _r(e.excess_area, 1),
     }
 
 
@@ -551,17 +591,17 @@ def _episode_with_context(e: Episode, history: list[Episode], reference: pd.Seri
     dr, drn = duration_rank(e, history)
     er, ern = excess_rank(e, history)
     out = conditional_outlook(e, history, reference, horizons)
-    d["duration_rank"], d["duration_rank_n"] = _f(dr), drn
-    d["excess_rank"], d["excess_rank_n"] = _f(er), ern
+    d["duration_rank"], d["duration_rank_n"] = _r(dr, 1), drn
+    d["excess_rank"], d["excess_rank_n"] = _r(er, 1), ern
     d["outlook"] = {
         "n": out["n"],
-        "median_remaining_days": _f(out["median_remaining_days"]),
-        "forward": {str(h): {"median": _f(v["median"]), "n": v["n"]}
+        "median_remaining_days": _r(out["median_remaining_days"], 1),
+        "forward": {str(h): {"median": _r(v["median"], 4), "n": v["n"]}
                     for h, v in out["forward"].items()},
         "rows": [
             {"start": r["start"].isoformat(), "reached_at": r["reached_at"].isoformat(),
              "exit": r["exit"].isoformat(), "remaining_days": int(r["remaining_days"]),
-             "forward": {str(h): _f(v) for h, v in r["forward"].items()}}
+             "forward": {str(h): _r(v, 4) for h, v in r["forward"].items()}}
             for r in out["rows"]
         ],
     }
@@ -613,13 +653,25 @@ def build_persistence_payload(
         order.append(m)
 
     out_metrics = []
+    threshold_notes: list[str] = []
     for m in order:
         p = pcts[m.id]
-        eh = m.flag_high_pct or config.default_enter_high
+        eh = m.flag_high_pct if m.flag_high_pct is not None else config.default_enter_high
         xh = eh - config.hysteresis
-        el = m.flag_low_pct or config.default_enter_low
+        el = m.flag_low_pct if m.flag_low_pct is not None else config.default_enter_low
         xl = el + config.hysteresis
-        eps = detect_episodes(m.id, p, "high", eh, xh) + detect_episodes(m.id, p, "low", el, xl)
+        eps: list[Episode] = []
+        if eh <= el:
+            threshold_notes.append(f"{m.id}: both sides skipped (enter_high <= enter_low).")
+        else:
+            if xh <= 0:
+                threshold_notes.append(f"{m.id}: high side skipped (exit threshold <= 0).")
+            else:
+                eps += detect_episodes(m.id, p, "high", eh, xh)
+            if xl >= 100:
+                threshold_notes.append(f"{m.id}: low side skipped (exit threshold >= 100).")
+            else:
+                eps += detect_episodes(m.id, p, "low", el, xl)
         eps.sort(key=lambda e: (e.start, e.side))
         wk = _weekly(p)
         ongoing = [e for e in eps if e.ongoing]
@@ -629,7 +681,8 @@ def build_persistence_payload(
             "field": m.field, "polarity": m.polarity.value, "cadence": m.cadence.value,
             "transform": "yoy_return" if m.id in yoy else "level",
             "enter_high": eh, "exit_high": xh, "enter_low": el, "exit_low": xl,
-            "dates": _iso(wk.index), "pct": _fl(wk.to_numpy()),
+            "dates": _iso(wk.index), "pct": _fl(wk.to_numpy(), nd=1),
+            "last_date": get(m.id).index[-1].date().isoformat(), "stale": False,
             "episodes": [_ep(e) for e in eps],
             "current": _episode_with_context(ongoing[-1], eps, reference, horizons)
             if ongoing else None,
@@ -655,7 +708,7 @@ def build_persistence_payload(
             z = _asof_values(pcts[m.id], gdays, max_age_days(m))
             rows.append({"id": m.id, "label": _label(m), "category": m.category.value,
                          "transform": "yoy_return" if m.id in yoy else "level",
-                         "z": _fl(z)})
+                         "z": _fl(z, nd=1)})
         heat = {"dates": _iso(grid), "rows": rows}
 
     # curve inversion
@@ -672,12 +725,12 @@ def build_persistence_payload(
         lastc = closed[-1] if closed else None
         curves.append({
             "id": cid, "label": label_of(cid),
-            "dates": _iso(wk.index), "values": _fl(wk.to_numpy()),
+            "dates": _iso(wk.index), "values": _fl(wk.to_numpy(), sig=4),
             "episodes": [_ep(e) for e in eps],
             "current": {
                 "inverted": cur_ep is not None,
                 "days_inverted": cur_ep.duration_days if cur_ep else None,
-                "days_since_last_end": (last_day - lastc.end).days
+                "days_since_last_end": (last_day - lastc.exit).days
                 if (lastc and cur_ep is None) else None,
                 "last_episode": _ep(lastc) if lastc else None,
             },
@@ -696,8 +749,8 @@ def build_persistence_payload(
         if a.empty:
             continue
         accel.append({"id": aid, "label": label_of(aid), "dates": _iso(a.index),
-                      "curvature": _fl(a["curvature"]), "tstat": _fl(a["tstat"]),
-                      "slope": _fl(a["slope"])})
+                      "curvature": _fl(a["curvature"], sig=4),
+                      "tstat": _fl(a["tstat"], sig=4), "slope": _fl(a["slope"], sig=4)})
 
     # run-ups
     runs = []
@@ -706,10 +759,11 @@ def build_persistence_payload(
         if s.empty:
             continue
         r = rolling_return(s, config.runup_window_days).dropna()
-        eps = raw_threshold_episodes(rid, r, config.runup_threshold, "high", 30)
+        eps = raw_threshold_episodes(rid, r, config.runup_threshold, "high",
+                                     RUNUP_MERGE_GAP_DAYS)
         wk = _weekly(r)
         runs.append({"id": rid, "label": label_of(rid), "dates": _iso(wk.index),
-                     "ret": _fl(wk.to_numpy()), "episodes": [_ep(e) for e in eps]})
+                     "ret": _fl(wk.to_numpy(), nd=4), "episodes": [_ep(e) for e in eps]})
 
     # breadth
     breadth = _build_breadth(fields, by_id, pcts, config)
@@ -722,12 +776,17 @@ def build_persistence_payload(
             continue
         items = [{"peak": d.peak.isoformat(), "trough": d.trough.isoformat(),
                   "recovery": d.recovery.isoformat() if d.recovery else None,
-                  "depth": _f(d.depth), "bear": d.bear}
+                  "depth": _r(d.depth, 4), "bear": d.bear}
                  for d in drawdowns(s, config.drawdown_min_depth)]
         dds.append({"id": did, "label": label_of(did), "items": items})
 
     asof_dates = [s.index[-1] for s in cache.values() if not s.empty]
     asof = max(asof_dates).date().isoformat() if asof_dates else None
+    if asof_dates:
+        asof_d = max(asof_dates).date()
+        for row, m in zip(out_metrics, order, strict=True):
+            last = date.fromisoformat(row["last_date"])
+            row["stale"] = (asof_d - last).days > max_age_days(m)
 
     return {
         "asof": asof,
@@ -746,6 +805,12 @@ def build_persistence_payload(
                 "(duration and intensity combined).",
                 "Few independent episodes exist since 2008: ranks and outlooks are "
                 "descriptive, not statistically robust, and not forecasts.",
+                "Acceleration t-stats use classical OLS standard errors on autocorrelated "
+                "residuals: not a calibrated significance, read as a relative signal only.",
+                f"Breadth episodes: gaps of up to {BREADTH_MERGE_GAP_DAYS} days are merged and "
+                f"completed episodes shorter than {BREADTH_MIN_DAYS} days are dropped "
+                "(ongoing ones are kept); the share series itself is unsmoothed.",
+                *threshold_notes,
             ],
         },
         "metrics": out_metrics,
@@ -854,12 +919,20 @@ def _build_breadth(
             share = br["share"].dropna()
             if share.empty:
                 continue
-            eps = raw_threshold_episodes(f"{fid}.{block}", share, config.breadth_share, "high")
+            enter = config.breadth_share * 100.0
+            eps = _merge_episodes(
+                detect_episodes(f"{fid}.{block}", share * 100.0, "high",
+                                enter, enter - config.hysteresis),
+                "high", BREADTH_MERGE_GAP_DAYS)
+            eps = [
+                replace(e, peak=e.peak / 100.0, excess_area=e.excess_area / 100.0)
+                for e in eps if e.ongoing or e.duration_days >= BREADTH_MIN_DAYS
+            ]
             wk = br.resample("W-FRI").last().dropna(subset=["share"])
             cur = eps[-1] if eps and eps[-1].ongoing else None
             out.append({
                 "field": fid, "field_label": fdef.label, "block": block,
-                "dates": _iso(wk.index), "share": _fl(wk["share"].to_numpy()),
+                "dates": _iso(wk.index), "share": _fl(wk["share"].to_numpy(), nd=4),
                 "n": [int(x) for x in wk["n"]],
                 "episodes": [_ep(e) for e in eps],
                 "current": _ep(cur) if cur else None,
