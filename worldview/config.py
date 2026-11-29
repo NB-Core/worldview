@@ -9,13 +9,23 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from dataclasses import fields as dc_fields
+from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
 
 import yaml
 from dotenv import load_dotenv
 
-from .models import Cadence, Category, FieldDef, Metric, Polarity
+from .models import (
+    Cadence,
+    Category,
+    FieldDef,
+    MarketEvent,
+    Metric,
+    PersistenceConfig,
+    Polarity,
+)
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 
@@ -173,6 +183,123 @@ def load_sentiment_mode(path: Path | None = None) -> str:
     raw = yaml.safe_load(p.read_text()) or {}
     mode = raw.get("worldview_sentiment_mode", "penalize_greed")
     return mode if mode in ("penalize_greed", "penalize_extremes") else "penalize_greed"
+
+
+# ── Persistence layer (events + tunables) ─────────────────────────────────────
+
+_EVENT_KINDS = {"crisis", "recession", "event"}
+_EVENT_REGIONS = {"us", "eu", "global"}
+
+
+def _to_date(value: object, what: str) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value)
+        except ValueError as e:
+            raise ValueError(f"{what}: invalid date {value!r}") from e
+    raise ValueError(f"{what}: invalid date {value!r}")
+
+
+def _parse_event(row: dict) -> MarketEvent:
+    try:
+        eid, label, kind = row["id"], row["label"], row["kind"]
+        start_raw = row["start"]
+    except KeyError as e:
+        raise ValueError(f"event row missing required key {e!s}: {row!r}") from e
+    if kind not in _EVENT_KINDS:
+        raise ValueError(f"event {eid!r}: invalid kind {kind!r}")
+    region = row.get("region", "global")
+    if region not in _EVENT_REGIONS:
+        raise ValueError(f"event {eid!r}: invalid region {region!r}")
+    start = _to_date(start_raw, f"event {eid!r} start")
+    end_raw = row.get("end")
+    end = None if end_raw is None else _to_date(end_raw, f"event {eid!r} end")
+    if kind == "event" and end is not None:
+        raise ValueError(f"event {eid!r}: single-day events must not have an end")
+    if kind != "event" and end is None:
+        raise ValueError(f"event {eid!r}: {kind} requires an end date")
+    if end is not None and end < start:
+        raise ValueError(f"event {eid!r}: end {end} is before start {start}")
+    return MarketEvent(id=eid, label=label, kind=kind, start=start, end=end,
+                       region=region, note=row.get("note", "") or "")
+
+
+def load_events(path: Path | None = None) -> list[MarketEvent]:
+    """Load curated market events from `events.yaml`, sorted by start date.
+
+    A missing file yields `[]`. Raises `ValueError` on invalid content.
+    """
+    p = path or config_dir() / "events.yaml"
+    if not p.exists():
+        return []
+    raw = yaml.safe_load(p.read_text()) or {}
+    events = [_parse_event(row) for row in raw.get("events") or []]
+    seen: set[str] = set()
+    for e in events:
+        if e.id in seen:
+            raise ValueError(f"duplicate event id: {e.id!r}")
+        seen.add(e.id)
+    return sorted(events, key=lambda e: (e.start, e.id))
+
+
+_TUPLE_FIELDS = {
+    "yoy_return", "exclude", "horizons_days", "runup_series",
+    "acceleration_series", "curve_series", "drawdown_series",
+}
+
+
+def load_persistence_config(path: Path | None = None) -> PersistenceConfig:
+    """Load `persistence.yaml` into a `PersistenceConfig`.
+
+    A missing file yields defaults. Unknown keys and invalid values raise
+    `ValueError`.
+    """
+    p = path or config_dir() / "persistence.yaml"
+    if not p.exists():
+        return PersistenceConfig()
+    raw = yaml.safe_load(p.read_text()) or {}
+    if not isinstance(raw, dict):
+        raise ValueError("persistence config must be a mapping")
+    known = {f.name for f in dc_fields(PersistenceConfig)}
+    unknown = sorted(set(raw) - known)
+    if unknown:
+        raise ValueError(f"unknown persistence config keys: {unknown}")
+    kwargs = {}
+    for k, v in raw.items():
+        if k in _TUPLE_FIELDS:
+            if v is None:
+                v = []
+            if not isinstance(v, (list, tuple)):
+                raise ValueError(f"persistence config {k!r} must be a list")
+            v = tuple(v)
+        kwargs[k] = v
+    cfg = PersistenceConfig(**kwargs)
+    _validate_persistence(cfg)
+    return cfg
+
+
+def _validate_persistence(c: PersistenceConfig) -> None:
+    for name in ("default_enter_high", "default_enter_low", "breadth_threshold",
+                 "syndrome_threshold"):
+        if not 0 <= getattr(c, name) <= 100:
+            raise ValueError(f"{name} must be within 0..100")
+    if not 0 <= c.breadth_share <= 1:
+        raise ValueError("breadth_share must be within 0..1")
+    if c.hysteresis <= 0:
+        raise ValueError("hysteresis must be > 0")
+    if not c.default_enter_high - c.hysteresis > c.default_enter_low + c.hysteresis:
+        raise ValueError("require enter_high - hysteresis > enter_low + hysteresis")
+    if any(h <= 0 for h in c.horizons_days):
+        raise ValueError("horizons_days must be positive")
+    for name in ("runup_window_days", "acceleration_window", "curve_merge_gap_days"):
+        if getattr(c, name) <= 0:
+            raise ValueError(f"{name} must be positive")
+    if c.runup_threshold <= 0 or c.drawdown_min_depth <= 0:
+        raise ValueError("runup_threshold and drawdown_min_depth must be positive")
 
 
 @lru_cache(maxsize=1)

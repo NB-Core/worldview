@@ -1,0 +1,74 @@
+# Tunables for the display-only persistence layer (maps to PersistenceConfig
+# in worldview/models.py). Unknown keys are rejected by the loader.
+
+# Series used for dating/regime reference.
+reference_series: sp500_close
+
+# Percentile thresholds (0..100) for entering an extreme state; a state is left
+# only after crossing back by `hysteresis` points (avoids flip-flopping).
+default_enter_high: 90.0
+default_enter_low: 10.0
+hysteresis: 10.0   # must satisfy enter_high - h > enter_low + h
+
+# Trending price-level series: percentile is computed on 1y return, not level.
+yoy_return:
+  # indices
+  - sp500_close
+  - stoxx600_close
+  - nasdaq_close
+  # sector / thematic ETFs
+  - smh
+  - xlk
+  - xlu
+  - xlp
+  - xlv
+  - xlf
+  - kre
+  - kbe
+  - eufn
+  - itb
+  - xhb
+  - xle
+  - xop
+  - ita
+  - arkk
+  - tlt            # borderline: bond ETF, but total-return-like price drift
+  # single stocks
+  - nvda
+  - lmt
+  - rtx
+  - mstr
+  # crypto / metals / lumber (trending). Oil/gas stay level-based.
+  - btc_usd
+  - gold
+  - silver
+  - copper
+  - lumber
+
+# Duplicates / raw denominators, skipped entirely.
+exclude: [us_gdp, us_equity_market_cap, spy, rsp]
+
+# Forward-return horizons (calendar days): ~3m, 6m, 12m.
+horizons_days: [91, 182, 365]
+
+# Breadth: share of metrics above threshold percentile.
+breadth_threshold: 75.0
+breadth_share: 0.5
+syndrome_threshold: 80.0
+
+# Run-up detection (return over window >= threshold, 1.0 = +100%).
+runup_window_days: 730
+runup_threshold: 1.0
+runup_series: [smh, nvda, xle, itb, kre, ita, btc_usd, nasdaq_close]
+
+# Acceleration (trading days).
+acceleration_window: 252
+acceleration_series: [sp500_close, nasdaq_close, stoxx600_close, smh, nvda, btc_usd, gold]
+
+# Curve inversion episodes.
+curve_series: [us_2s10s, us_3m10y]
+curve_merge_gap_days: 30
+
+# Drawdown episodes.
+drawdown_series: [sp500_close, stoxx600_close]
+drawdown_min_depth: 0.10
