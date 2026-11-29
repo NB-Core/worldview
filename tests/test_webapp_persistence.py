@@ -66,7 +66,7 @@ def test_persistence_json_current_episode(client):
     r = client.get("/api/persistence.json")
     assert r.status_code == 200
     body = r.json()
-    assert TOP_KEYS <= set(body)
+    assert set(body) >= TOP_KEYS
     by = {m["id"]: m for m in body["metrics"]}
     assert "vix" in by
     cur = by["vix"]["current"]

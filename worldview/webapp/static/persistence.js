@@ -300,7 +300,8 @@
         const a = pick === "__all" ? 0.07 : 0.18;
         episodeShapes(r.episodes, rgb, a * 1.6, a).forEach(s => shapes.push(s));
       });
-      stacked("runups", [{ title: "Trailing 2-year return (%)  —  dotted = +100%", traces, shapes, ytitle: "%" }],
+      stacked("runups", [{ title: "Trailing 2-year return (log scale)  \u2014  dotted = +100%", traces, shapes,
+        yaxis: { type: "log", tickvals: [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64], ticktext: ["-75%", "-50%", "0%", "+100%", "+300%", "+700%", "+1,500%", "+3,100%", "+6,300%"] } }],
         { panelHeight: 340, legend: true });
     };
     sel.addEventListener("change", draw);
