@@ -204,15 +204,28 @@ def _to_date(value: object, what: str) -> date:
     raise ValueError(f"{what}: invalid date {value!r}")
 
 
-def _parse_event(row: dict) -> MarketEvent:
+_EVENT_KEYS = {"id", "label", "kind", "start", "end", "region", "note"}
+
+
+def _parse_event(row: object) -> MarketEvent:
+    if not isinstance(row, dict):
+        raise ValueError(f"event row must be a mapping: {row!r}")
+    unknown = sorted(set(row) - _EVENT_KEYS, key=str)
+    if unknown:
+        raise ValueError(f"unknown event keys: {unknown}")
     try:
         eid, label, kind = row["id"], row["label"], row["kind"]
         start_raw = row["start"]
     except KeyError as e:
         raise ValueError(f"event row missing required key {e!s}: {row!r}") from e
+    for name, val in (("id", eid), ("label", label)):
+        if not isinstance(val, str) or not val.strip():
+            raise ValueError(f"event {name} must be a non-empty string: {val!r}")
     if kind not in _EVENT_KINDS:
         raise ValueError(f"event {eid!r}: invalid kind {kind!r}")
-    region = row.get("region", "global")
+    region = row.get("region")
+    if region is None:
+        region = "global"
     if region not in _EVENT_REGIONS:
         raise ValueError(f"event {eid!r}: invalid region {region!r}")
     start = _to_date(start_raw, f"event {eid!r} start")
@@ -222,10 +235,10 @@ def _parse_event(row: dict) -> MarketEvent:
         raise ValueError(f"event {eid!r}: single-day events must not have an end")
     if kind != "event" and end is None:
         raise ValueError(f"event {eid!r}: {kind} requires an end date")
-    if end is not None and end < start:
-        raise ValueError(f"event {eid!r}: end {end} is before start {start}")
+    if end is not None and end <= start:
+        raise ValueError(f"event {eid!r}: end {end} must be after start {start}")
     return MarketEvent(id=eid, label=label, kind=kind, start=start, end=end,
-                       region=region, note=row.get("note", "") or "")
+                       region=region, note=str(row.get("note") or ""))
 
 
 def load_events(path: Path | None = None) -> list[MarketEvent]:
@@ -236,8 +249,17 @@ def load_events(path: Path | None = None) -> list[MarketEvent]:
     p = path or config_dir() / "events.yaml"
     if not p.exists():
         return []
-    raw = yaml.safe_load(p.read_text()) or {}
-    events = [_parse_event(row) for row in raw.get("events") or []]
+    raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+    if raw is None:
+        return []
+    if not isinstance(raw, dict):
+        raise ValueError("events config must be a mapping")
+    rows = raw.get("events")
+    if rows is None:
+        return []
+    if not isinstance(rows, list):
+        raise ValueError("'events' must be a list")
+    events = [_parse_event(row) for row in rows]
     seen: set[str] = set()
     for e in events:
         if e.id in seen:
@@ -250,6 +272,11 @@ _TUPLE_FIELDS = {
     "yoy_return", "exclude", "horizons_days", "runup_series",
     "acceleration_series", "curve_series", "drawdown_series",
 }
+_INT_FIELDS = {"runup_window_days", "acceleration_window", "curve_merge_gap_days"}
+
+
+def _is_num(v: object) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 def load_persistence_config(path: Path | None = None) -> PersistenceConfig:
@@ -261,21 +288,38 @@ def load_persistence_config(path: Path | None = None) -> PersistenceConfig:
     p = path or config_dir() / "persistence.yaml"
     if not p.exists():
         return PersistenceConfig()
-    raw = yaml.safe_load(p.read_text()) or {}
+    raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+    if raw is None:
+        return PersistenceConfig()
     if not isinstance(raw, dict):
         raise ValueError("persistence config must be a mapping")
     known = {f.name for f in dc_fields(PersistenceConfig)}
-    unknown = sorted(set(raw) - known)
+    unknown = sorted(set(raw) - known, key=str)
     if unknown:
         raise ValueError(f"unknown persistence config keys: {unknown}")
-    kwargs = {}
+    kwargs: dict[str, object] = {}
     for k, v in raw.items():
+        if v is None:
+            raise ValueError(f"persistence config {k!r} must not be null")
         if k in _TUPLE_FIELDS:
-            if v is None:
-                v = []
             if not isinstance(v, (list, tuple)):
                 raise ValueError(f"persistence config {k!r} must be a list")
+            want_int = k == "horizons_days"
+            for item in v:
+                ok = (isinstance(item, int) and not isinstance(item, bool)
+                      if want_int else isinstance(item, str))
+                if not ok:
+                    raise ValueError(
+                        f"persistence config {k!r} has invalid element {item!r}")
             v = tuple(v)
+        elif k == "reference_series":
+            if not isinstance(v, str) or not v:
+                raise ValueError("reference_series must be a non-empty string")
+        elif k in _INT_FIELDS:
+            if not isinstance(v, int) or isinstance(v, bool):
+                raise ValueError(f"persistence config {k!r} must be an integer")
+        elif not _is_num(v):
+            raise ValueError(f"persistence config {k!r} must be a number")
         kwargs[k] = v
     cfg = PersistenceConfig(**kwargs)
     _validate_persistence(cfg)
@@ -293,6 +337,9 @@ def _validate_persistence(c: PersistenceConfig) -> None:
         raise ValueError("hysteresis must be > 0")
     if not c.default_enter_high - c.hysteresis > c.default_enter_low + c.hysteresis:
         raise ValueError("require enter_high - hysteresis > enter_low + hysteresis")
+    overlap = sorted(set(c.yoy_return) & set(c.exclude))
+    if overlap:
+        raise ValueError(f"ids in both yoy_return and exclude: {overlap}")
     if any(h <= 0 for h in c.horizons_days):
         raise ValueError("horizons_days must be positive")
     for name in ("runup_window_days", "acceleration_window", "curve_merge_gap_days"):

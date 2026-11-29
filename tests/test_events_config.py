@@ -42,6 +42,13 @@ def test_events_missing_file(tmp_path):
     "{id: x, label: X, kind: bogus, start: 2010-01-01}",
     "{id: x, label: X, kind: event, start: 2010-01-01, region: asia}",
     "{id: x, label: X, kind: crisis, start: 2010-02-01, end: 2010-01-01}",
+    "{id: x, label: X, kind: crisis, start: 2010-02-01, end: 2010-02-01}",
+    "{id: x, label: X, kind: crisis, start: 2010-02-01, end: null}",
+    "{id: x, label: X, kind: event, start: 2010-02-01, bogus: 1}",
+    "{id: 5, label: X, kind: event, start: 2010-02-01}",
+    "{id: '', label: X, kind: event, start: 2010-02-01}",
+    "{id: x, label: 7, kind: event, start: 2010-02-01}",
+    "notadict",
     "{id: x, label: X, kind: crisis, start: 2010-02-01}",
     "{id: x, label: X, kind: event, start: 2010-02-01, end: 2010-03-01}",
     "{id: x, label: X, kind: event, start: notadate}",
@@ -88,6 +95,15 @@ def test_persistence_missing_file(tmp_path):
     "acceleration_window: -1",
     "horizons_days: [0]",
     "yoy_return: notalist",
+    "yoy_return: [1]",
+    "horizons_days: [1.5]",
+    "horizons_days: [true]",
+    "hysteresis: null",
+    "hysteresis: fast",
+    "hysteresis: true",
+    "runup_window_days: 1.5",
+    "reference_series: 3",
+    "yoy_return: [a]\nexclude: [a]",
 ])
 def test_persistence_validation_errors(tmp_path, body):
     p = _w(tmp_path, "p.yaml", body + "\n")
@@ -104,4 +120,30 @@ def test_shipped_files_load_and_reference_real_metrics():
         assert set(group) <= ids, set(group) - ids
     events = load_events(config_dir() / "events.yaml")
     assert len(events) > 30
-    assert all(e.start <= date(2025, 6, 30) for e in events)
+    assert all(e.start <= date(2025, 6, 13) for e in events)
+
+
+def test_events_structural_errors_and_empties(tmp_path):
+    assert load_events(_w(tmp_path, "a.yaml", "")) == []
+    assert load_events(_w(tmp_path, "b.yaml", "events:\n")) == []
+    for name, body in (("c.yaml", "- a\n"), ("d.yaml", "events: 5\n")):
+        with pytest.raises(ValueError):
+            load_events(_w(tmp_path, name, body))
+
+
+def test_events_region_null_defaults_global(tmp_path):
+    p = _w(tmp_path, "e.yaml",
+           "events:\n  - {id: x, label: X, kind: event, start: 2010-01-01, region: null}\n")
+    assert load_events(p)[0].region == "global"
+
+
+def test_persistence_empty_and_toplevel_list(tmp_path):
+    assert load_persistence_config(_w(tmp_path, "a.yaml", "")) == PersistenceConfig()
+    with pytest.raises(ValueError):
+        load_persistence_config(_w(tmp_path, "b.yaml", "- a\n"))
+
+
+def test_euro_debt_2010_dates():
+    ev = {e.id: e for e in load_events(config_dir() / "events.yaml")}
+    assert ev["euro_debt_2010"].start == date(2010, 4, 15)
+    assert ev["euro_debt_2010"].end == date(2010, 5, 25)
