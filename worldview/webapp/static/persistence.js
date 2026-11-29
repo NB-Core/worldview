@@ -93,7 +93,8 @@
         : fmtDur(o.median_remaining_days) + '<span class="sub">n=' + o.n + "</span>";
       return '<tr data-id="' + esc(r.id) + '"' + (sel.has(r.id) ? ' class="added"' : "") + ">" +
         '<td><a href="/metric/' + encodeURIComponent(r.id) + '">' + esc(r.m.label) + "</a>" +
-        (r.m.transform === "yoy_return" ? '<span class="tnote">1Y return</span>' : "") + "</td>" +
+        (r.m.transform === "yoy_return" ? '<span class="tnote">1Y return</span>' : "") +
+        (r.m.stale ? '<span class="stale-note" title="Last observation is older than this metric\'s maximum age">stale since ' + esc(r.m.last_date || "?") + "</span>" : "") + "</td>" +
         "<td>" + esc(CAT_LABEL[r.category] || r.category) + "</td>" +
         '<td class="side-' + r.side + '">' + (r.side === "high" ? "High" : "Low") + "</td>" +
         "<td>" + esc(r.since) + "</td>" +
@@ -131,7 +132,10 @@
     const H = P.heatmap, el = $("heatmap");
     if (!H.rows.length) { el.innerHTML = '<p class="dim" style="padding:24px">No data.</p>'; return; }
     const ylab = H.rows.map(r => r.label + (r.transform === "yoy_return" ? " (1Y return)" : ""));
-    const ytxt = ylab.map(t => (t.length > 46 ? t.slice(0, 45) + "\u2026" : t));
+    const ytxt = ylab.map((t, i) => {
+      const short = t.length > 46 ? t.slice(0, 45) + "\u2026" : t;
+      return H.rows[i].stale || (metricsById()[H.rows[i].id] || {}).stale ? '<span style="color:#aaa">' + short + "</span>" : short;
+    });
     const ypos = ylab.map((_, i) => i);
     const shapes = [], ann = [];
     let start = 0;
@@ -185,7 +189,7 @@
     const cats = CAT_ORDER.filter(c => by[c]).concat(Object.keys(by).filter(c => !CAT_ORDER.includes(c)));
     $("pick-list").innerHTML = cats.map(c =>
       '<div class="pick-group" data-cat="' + esc(c) + '"><h4>' + esc(CAT_LABEL[c] || c) + "</h4>" +
-      by[c].map(m => '<label data-text="' + esc((mlabel(m) + " " + m.id).toLowerCase()) + '"><input type="checkbox" value="' + esc(m.id) + '"> <span>' +
+      by[c].map(m => '<label' + (m.stale ? ' class="stale" title="stale since ' + esc(m.last_date || "?") + '"' : "") + ' data-text="' + esc((mlabel(m) + " " + m.id).toLowerCase()) + '"><input type="checkbox" value="' + esc(m.id) + '"> <span>' +
         esc(mlabel(m)) + "</span></label>").join("") + "</div>").join("");
     $("pick-list").addEventListener("change", ev => {
       const cb = ev.target; if (!cb.value) return;
@@ -277,7 +281,7 @@
       line: { color: PALETTE[i % PALETTE.length], width: 1.2 },
       hovertemplate: esc(a.label) + "<br>%{x|%Y-%m-%d}<br>curvature t-stat %{y:.1f}<extra></extra>" }));
     const shapes = [hline(2, "#c0392b", "dot"), hline(-2, "#1a6cb0", "dot"), hline(0, "#888", "solid", 0.6)];
-    stacked("accel", [{ title: "Curvature t-statistic of log-price (±2 reference lines)", traces, shapes, ytitle: "t-stat" }],
+    stacked("accel", [{ title: "Curvature t-statistic of log-price (±2 = reference only)", traces, shapes, ytitle: "t-stat" }],
       { panelHeight: 340, legend: true });
   }
 

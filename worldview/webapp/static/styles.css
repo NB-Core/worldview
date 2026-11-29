@@ -219,3 +219,5 @@ code { font-family: ui-monospace, monospace; background: #f0f0e8; padding: 1px 4
 .inline-control select { max-width: calc(100vw - 110px); }
 .persistence .stale-note { display: block; color: var(--caution); font-size: 11px; }
 .picker label.stale { color: #9a9a92; }
+.persistence .stale-note { display: block; color: var(--caution); font-size: 11px; }
+.picker label.stale { color: #9a9a92; }
