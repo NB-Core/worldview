@@ -7,28 +7,43 @@ Routes:
     GET  /api/metric/{id}.json — Metric history as JSON
     POST /api/refresh          — Run a snapshot (cadence query param)
 
+    GET  /persistence          — How long indicators stay extreme (display-only)
+    GET  /api/persistence.json — Persistence payload (read-only DB access)
+    GET  /api/events.json      — Curated crises/events + S&P/Stoxx drawdowns
+
 Bind to 127.0.0.1 only:
     uvicorn worldview.webapp.main:app --host 127.0.0.1 --port 8000 --reload
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import sqlite3
+import threading
 from datetime import date
 from pathlib import Path
 
+import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.gzip import GZipMiddleware
 
+from ..analysis import persistence
 from ..analysis.composite import field_scores, worldview_score
 from ..analysis.history import current_streak, historical_overall_score
 from ..analysis.legacy import legacy_scores
 from ..analysis.scoring import score_metric
 from ..analysis.transparency import field_details
 from ..config import (
+    config_dir,
+    db_path,
+    load_events,
     load_fields,
     load_metrics,
+    load_persistence_config,
     load_score_weights,
     load_sentiment_mode,
     load_settings,
@@ -36,10 +51,13 @@ from ..config import (
 from ..snapshot import run_snapshot
 from ..store import Database
 
+log = logging.getLogger(__name__)
 PKG_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(PKG_DIR / "templates"))
 
 app = FastAPI(title="Worldview", version="0.1.0")
+# The persistence payload is several MB of JSON; everything else is tiny.
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.mount("/static", StaticFiles(directory=str(PKG_DIR / "static")), name="static")
 
 
@@ -293,3 +311,201 @@ def refresh(cadence: str = "daily") -> JSONResponse:
             "worldview_score": result.worldview,
         }
     )
+
+
+# ── persistence view (display-only, strictly read-only DB access) ─────────────
+
+_PERSIST_CONFIG_FILES = ("metrics.yaml", "fields.yaml", "persistence.yaml", "events.yaml")
+_cache_lock = threading.Lock()
+_cache: dict[str, tuple[tuple, object]] = {}
+
+
+def _stat_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _wal_sig(path: Path) -> tuple[int, int] | None:
+    """Like _stat_sig, but an empty/missing WAL is the same thing (a first
+    read-only open of a WAL database creates an empty `-wal` file)."""
+    st = _stat_sig(path)
+    return st if st and st[1] > 0 else None
+
+
+def _init_env() -> None:
+    """Load `.env` (idempotent, read-only) so db_path()/config_dir() see it."""
+    load_settings()
+
+
+def _persist_signature() -> tuple:
+    """Cache key: DB file + its `-wal` sidecar (mtime, size) + config file mtimes.
+
+    The DB runs in WAL mode, so committed writes can sit in `-wal` without
+    touching the main file until a checkpoint.
+    """
+    cdir = config_dir()
+    dbp = db_path()
+    # `-shm` is deliberately NOT part of the key: every reader (including ours)
+    # bumps its mtime, which would defeat the cache. `-wal` grows on commits.
+    sig = [str(dbp), _stat_sig(dbp), _wal_sig(Path(str(dbp) + "-wal")), str(cdir)]
+    for name in _PERSIST_CONFIG_FILES:
+        st = _stat_sig(cdir / name)
+        sig.append(st[0] if st else None)
+    return tuple(sig)
+
+
+class _ReadOnlyLoader:
+    """load_series(metric_id) over a read-only SQLite connection.
+
+    A missing DB file yields empty series (nothing is created). Any
+    sqlite3.Error is logged and recorded in `.errors` rather than being
+    silently reported as "no data".
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.errors: list[str] = []
+        self._empty = pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+        self._conn: sqlite3.Connection | None = None
+        if not path.is_file():
+            return
+        try:
+            self._conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+        except sqlite3.Error as e:
+            self._fail(e)
+
+    def _fail(self, e: Exception) -> None:
+        msg = f"database read failed: {e}"
+        log.error(msg)
+        if msg not in self.errors:
+            self.errors.append(msg)
+
+    def __call__(self, metric_id: str) -> pd.Series:
+        if self._conn is None:
+            return self._empty.copy()
+        try:
+            rows = self._conn.execute(
+                "SELECT date, value FROM observations WHERE metric_id = ? ORDER BY date",
+                (metric_id,),
+            ).fetchall()
+        except sqlite3.Error as e:
+            self._fail(e)
+            return self._empty.copy()
+        if not rows:
+            return self._empty.copy()
+        idx = pd.to_datetime([r[0] for r in rows])
+        return pd.Series([float(r[1]) for r in rows], index=idx, name=metric_id)
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    @property
+    def error(self) -> str | None:
+        return "; ".join(self.errors) or None
+
+
+def _readonly_loader(path: Path) -> _ReadOnlyLoader:
+    return _ReadOnlyLoader(path)
+
+
+def _cached(name: str, builder):
+    sig = _persist_signature()
+    with _cache_lock:
+        hit = _cache.get(name)
+        if hit and hit[0] == sig:
+            return hit[1]
+    value = builder()
+    with _cache_lock:
+        _cache[name] = (sig, value)
+    return value
+
+
+def _events_payload_items() -> list[dict]:
+    return [
+        {"id": ev.id, "label": ev.label, "kind": ev.kind,
+         "start": ev.start.isoformat(),
+         "end": ev.end.isoformat() if ev.end else None,
+         "region": ev.region, "note": ev.note}
+        for ev in load_events()
+    ]
+
+
+def _persistence_body() -> bytes:
+    def build() -> bytes:
+        load = _readonly_loader(db_path())
+        try:
+            payload = persistence.build_persistence_payload(
+                load, load_metrics(), load_fields(), load_persistence_config(), load_events())
+        finally:
+            load.close()
+        payload["error"] = load.error
+        return json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+
+    return _cached("persistence", build)
+
+
+def _events_body() -> bytes:
+    def build() -> bytes:
+        cfg = load_persistence_config()
+        load = _readonly_loader(db_path())
+        try:
+            dds = []
+            for did in cfg.drawdown_series:
+                s = load(did)
+                if len(s) < 2:
+                    continue
+                dds.append({
+                    "id": did,
+                    "items": [
+                        {"peak": d.peak.isoformat(), "trough": d.trough.isoformat(),
+                         "recovery": d.recovery.isoformat() if d.recovery else None,
+                         "depth": _safe(d.depth), "bear": d.bear}
+                        for d in persistence.drawdowns(s, cfg.drawdown_min_depth)
+                    ],
+                })
+        finally:
+            load.close()
+        return json.dumps({"events": _events_payload_items(), "drawdowns": dds, "error": load.error},
+                          allow_nan=False, separators=(",", ":")).encode()
+
+    return _cached("events", build)
+
+
+@app.get("/persistence", response_class=HTMLResponse)
+def persistence_page(request: Request) -> HTMLResponse:
+    return TEMPLATES.TemplateResponse(request, "persistence.html", {})
+
+
+@app.get("/api/persistence.json")
+def persistence_json() -> Response:
+    _init_env()
+    return Response(_persistence_body(), media_type="application/json")
+
+
+@app.get("/api/events.json")
+def events_json() -> Response:
+    _init_env()
+    return Response(_events_body(), media_type="application/json")
+
+
+@app.get("/api/persistence_prices.json")
+def persistence_prices_json(ids: str = "") -> Response:
+    """Daily closes of the configured drawdown series (read-only; for the drawdown chart)."""
+    _init_env()
+    allowed = set(load_persistence_config().drawdown_series)
+    wanted = [i.strip() for i in ids.split(",") if i.strip() in allowed]
+    load = _readonly_loader(db_path())
+    try:
+        series = []
+        for mid in wanted:
+            s = load(mid)
+            if len(s):
+                series.append({"id": mid, "dates": [d.date().isoformat() for d in s.index],
+                               "values": [_safe(v) for v in s.values]})
+    finally:
+        load.close()
+    return JSONResponse({"series": series, "error": load.error})

@@ -103,3 +103,49 @@ class MetricScore:
     label: str                 # "Extreme Low" … "Extreme High"
     flagged_high: bool = False
     flagged_low: bool = False
+
+
+# ── Persistence layer (display-only, read-only over observations) ─────────────
+
+
+@dataclass(frozen=True, slots=True)
+class MarketEvent:
+    """A curated historical crisis span, recession or single-day turning point.
+
+    `kind`: "crisis" (start→end span, e.g. index peak→trough), "recession"
+    (official dating, span) or "event" (single day; `end` is None).
+    `region`: "us" | "eu" | "global".
+    """
+
+    id: str
+    label: str
+    kind: str
+    start: date
+    end: date | None = None
+    region: str = "global"
+    note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PersistenceConfig:
+    """Tunables for the persistence/duration analysis (config/persistence.yaml)."""
+
+    reference_series: str = "sp500_close"
+    default_enter_high: float = 90.0
+    default_enter_low: float = 10.0
+    hysteresis: float = 10.0
+    yoy_return: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+    horizons_days: tuple[int, ...] = (91, 182, 365)
+    breadth_threshold: float = 75.0
+    breadth_share: float = 0.5
+    syndrome_threshold: float = 80.0
+    runup_window_days: int = 730
+    runup_threshold: float = 1.0
+    runup_series: tuple[str, ...] = ()
+    acceleration_series: tuple[str, ...] = ()
+    acceleration_window: int = 252
+    curve_series: tuple[str, ...] = ("us_2s10s", "us_3m10y")
+    curve_merge_gap_days: int = 30
+    drawdown_series: tuple[str, ...] = ("sp500_close", "stoxx600_close")
+    drawdown_min_depth: float = 0.10

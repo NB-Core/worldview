@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Worldview · Persistence{% endblock %}
+
+{% block content %}
+<section class="persistence">
+  <h2 class="first">How long do indicators stay extreme?</h2>
+  <p class="lede">
+    Markets can stay irrational longer than you can stay solvent. This page shows, for every
+    indicator, how long it has been in an extreme zone, how that compares with its own earlier
+    stays, and what happened to the S&amp;P 500 afterwards. It is
+    <strong>display-only</strong>: nothing here feeds the Worldview Score, the quadrants or the flags.
+    <span class="dim">Data as of <strong id="p-asof">…</strong>.</span>
+  </p>
+  <ul class="notes dim">
+    <li><strong>Percentiles</strong> are measured against the <em>full 2008&ndash;today sample</em>. That has look-ahead: it describes
+      the past, it is not what was knowable at the time.</li>
+    <li><strong>Episodes</strong> use hysteresis: an episode starts when the percentile reaches the flag threshold and
+      only ends once it has moved 10 points back inside, so brief dips do not split it.</li>
+    <li><strong>Excess area</strong> = how far beyond the threshold &times; for how long (percentile points &times; days).</li>
+    <li><strong>Small samples.</strong> There are only a handful of independent episodes since 2008. Ranks and outlooks are
+      descriptive, not statistically robust, and not a forecast.</li>
+  </ul>
+
+  <div id="overlay-toggles"></div>
+  <div id="p-error" class="p-error" hidden></div>
+
+  <h2>Running now</h2>
+  <p class="dim small">Indicators currently inside an extreme zone. Click a column to sort, click a row to add the indicator to the
+    compare chart below. &ldquo;Outlook&rdquo; = what followed in earlier comparable episodes once they had lasted as long
+    (median remaining days; median S&amp;P 500 forward return at 3 / 6 / 12 months; n = episodes).</p>
+  <div class="table-scroll">
+    <table class="sortable" id="running-table">
+      <thead><tr>
+        <th data-key="label">Indicator</th>
+        <th data-key="category">Category</th>
+        <th data-key="side">Side</th>
+        <th data-key="since">Since</th>
+        <th data-key="duration" class="num">Duration</th>
+        <th data-key="drank">Duration rank</th>
+        <th data-key="erank">Excess rank</th>
+        <th data-key="peak" class="num">Peak pct</th>
+        <th data-key="remaining">Median remaining</th>
+        <th data-key="f91">Fwd 3m</th>
+        <th data-key="f182">Fwd 6m</th>
+        <th data-key="f365">Fwd 12m</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <h2>Heatmap of percentiles</h2>
+  <p class="dim small">Every indicator, weekly, as full-sample percentile (blue = low, white = median, red = high). Grouped by category.</p>
+  <div class="table-scroll"><div id="heatmap" class="chart" style="min-width:760px"></div></div>
+
+  <h2>Compare indicators</h2>
+  <p class="dim small">Pick indicators to stack them on one shared time axis (zoom one, zoom all). Shading: red = high-side episodes,
+    blue = low-side; ongoing episodes are darker. Dotted lines = enter threshold, dashed = exit threshold.</p>
+  <div class="compare-layout">
+    <div class="picker">
+      <input type="search" id="pick-filter" placeholder="Filter indicators…" aria-label="Filter indicators">
+      <div class="picker-actions"><button type="button" id="pick-clear">Clear</button><button type="button" id="pick-defaults">Defaults</button></div>
+      <div id="pick-list"></div>
+    </div>
+    <div><div id="compare" class="chart"></div></div>
+  </div>
+
+  <h2>Yield-curve inversion</h2>
+  <p class="dim small">Raw spread in percentage points; shaded = inverted (below zero).</p>
+  <div id="curve-text" class="status-line"></div>
+  <div id="curve" class="chart"></div>
+
+  <h2>Overvalued &middot; overbought &middot; overbullish syndrome</h2>
+  <p class="dim small" id="syn-def"></p>
+  <div id="syn-text" class="status-line"></div>
+  <div id="syndrome" class="chart"></div>
+
+  <h2>Acceleration</h2>
+  <p class="dim small">Super-exponential growth proxy, <strong>not an LPPLS fit</strong>. t-statistic of the curvature of log-price over a trailing
+    window; higher means growth has been speeding up. The &plusmn;2 lines are <strong>reference only</strong>: this is a
+    relative signal, not statistical significance (autocorrelated residuals). Click legend entries to toggle series.</p>
+  <div id="accel" class="chart"></div>
+
+  <h2>2-year run-ups</h2>
+  <p class="dim small">Trailing 2-year return; shaded where it was at or above +100%.
+    <span class="dimmer">Cf. Greenwood, Shleifer &amp; You, &ldquo;Bubbles for Fama&rdquo; (2019): after +100% run-ups,
+    crash risk rises but is far from certain.</span></p>
+  <div class="inline-control"><label>Series <select id="runup-sel"></select></label></div>
+  <div id="runups" class="chart"></div>
+
+  <h2>Block breadth</h2>
+  <p class="dim small" id="breadth-note">Share of a field&rsquo;s block metrics at or above the configured (risk-oriented) percentile threshold. Shaded where the share was above the configured level.</p>
+  <div class="inline-control"><label>Field <select id="breadth-sel"></select></label></div>
+  <div id="breadth" class="chart"></div>
+
+  <h2>Drawdowns of 10% or more</h2>
+  <p class="dim small">S&amp;P 500 and Stoxx 600, log scale. &#9660; = peak, &#9650; = trough.</p>
+  <div id="dd-wrap"></div>
+</section>
+
+<script src="/static/overlays.js"></script>
+<script src="/static/persistence.js"></script>
+{% endblock %}

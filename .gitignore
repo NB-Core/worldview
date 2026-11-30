@@ -4,3 +4,6 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+# SQLite WAL side files (created by any open connection)
+*.db-shm
+*.db-wal

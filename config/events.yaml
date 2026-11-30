@@ -1,0 +1,61 @@
+# Curated historical crises, recessions and turning points, used by the
+# display-only persistence layer to annotate charts and tables.
+#
+# kinds:
+#   crisis     span (start -> end), typically index peak -> trough
+#   recession  span, official dating (NBER for US, CEPR for Euro Area)
+#   event      single day; no `end`
+# regions: us | eu | global
+#
+# All dates are editable. Crisis peak/trough dates were checked against the
+# local DB (sp500_close, stoxx600_close, brent, ttf_gas_eu) within +/-10
+# trading days; where the data disagreed the data-backed date is used.
+# The gfc start (2007-10-09) predates the DB (starts 2008-01-02), so it is
+# unchecked. Recession dates are official and monthly (not data-checked).
+#
+# Oliver: events after 2025-06 are deliberately NOT included (they could not
+# be verified). Add newer ones by hand below.
+events:
+  # ── Crises (spans) ──────────────────────────────────────────────────────────
+  - {id: gfc, label: "Global Financial Crisis", kind: crisis, start: 2007-10-09, end: 2009-03-09, region: global, note: "S&P 500 peak → trough"}
+  - {id: euro_debt_2010, label: "First euro debt wave / Greece bailout", kind: crisis, start: 2010-04-15, end: 2010-05-25, region: eu, note: "Stoxx 600 peak → trough"}
+  - {id: euro_debt_2011, label: "Euro debt crisis & US downgrade", kind: crisis, start: 2011-04-29, end: 2011-10-03, region: global, note: "S&P 500 peak → trough"}
+  - {id: oil_bust, label: "Oil price collapse", kind: crisis, start: 2014-06-19, end: 2016-01-20, region: global, note: "Brent peak → trough"}
+  - {id: china_2015, label: "China devaluation / growth scare", kind: crisis, start: 2015-05-21, end: 2016-02-11, region: global, note: "S&P 500 peak → trough"}
+  - {id: q4_2018, label: "Fed tightening & trade war sell-off", kind: crisis, start: 2018-09-20, end: 2018-12-24, region: us, note: "S&P 500 peak → trough"}
+  - {id: covid, label: "COVID crash", kind: crisis, start: 2020-02-19, end: 2020-03-23, region: global, note: "S&P 500 peak → trough"}
+  - {id: inflation_2022, label: "Inflation shock & rate-hike bear market", kind: crisis, start: 2022-01-03, end: 2022-10-12, region: global, note: "S&P 500 peak → trough"}
+  - {id: uk_gilt_2022, label: "UK gilt / LDI crisis", kind: crisis, start: 2022-09-23, end: 2022-10-14, region: eu, note: "Mini-budget 23 Sep → end of BoE emergency gilt purchases 14 Oct"}
+  - {id: us_banks_2023, label: "US regional bank crisis (SVB → First Republic)", kind: crisis, start: 2023-03-08, end: 2023-05-01, region: us, note: "SVB trouble → First Republic sale"}
+  - {id: tariff_2025, label: "Tariff shock", kind: crisis, start: 2025-02-19, end: 2025-04-08, region: global, note: "S&P 500 peak → trough"}
+
+  # ── Recessions (spans) ──────────────────────────────────────────────────────
+  - {id: us_rec_2008, label: "US recession (NBER)", kind: recession, start: 2007-12-01, end: 2009-06-30, region: us, note: "NBER dating"}
+  - {id: us_rec_2020, label: "US recession (NBER)", kind: recession, start: 2020-02-01, end: 2020-04-30, region: us, note: "NBER dating"}
+  - {id: ea_rec_2008, label: "Euro Area recession (CEPR)", kind: recession, start: 2008-01-01, end: 2009-06-30, region: eu, note: "CEPR dating"}
+  - {id: ea_rec_2011, label: "Euro Area recession (CEPR)", kind: recession, start: 2011-07-01, end: 2013-03-31, region: eu, note: "CEPR dating"}
+  - {id: ea_rec_2020, label: "Euro Area recession (CEPR)", kind: recession, start: 2019-10-01, end: 2020-06-30, region: eu, note: "CEPR dating"}
+
+  # ── Single-day events ───────────────────────────────────────────────────────
+  - {id: lehman, label: "Lehman Brothers bankruptcy", kind: event, start: 2008-09-15, region: global}
+  - {id: flash_crash, label: "Flash Crash", kind: event, start: 2010-05-06, region: us}
+  - {id: us_downgrade, label: "S&P downgrades US credit rating", kind: event, start: 2011-08-05, region: us}
+  - {id: draghi, label: "Draghi: whatever it takes", kind: event, start: 2012-07-26, region: eu}
+  - {id: taper_tantrum, label: "Taper tantrum", kind: event, start: 2013-05-22, region: global, note: "Bernanke taper testimony"}
+  - {id: ecb_qe, label: "ECB announces QE", kind: event, start: 2015-01-22, region: eu}
+  - {id: china_deval, label: "PBoC yuan devaluation", kind: event, start: 2015-08-11, region: global}
+  - {id: fed_liftoff, label: "Fed first hike after ZIRP", kind: event, start: 2015-12-16, region: us}
+  - {id: brexit, label: "Brexit referendum", kind: event, start: 2016-06-23, region: eu}
+  - {id: volmageddon, label: "Volmageddon (XIV collapse)", kind: event, start: 2018-02-05, region: us}
+  - {id: repo_spike, label: "US repo market spike", kind: event, start: 2019-09-17, region: us}
+  - {id: ukraine, label: "Russia invades Ukraine", kind: event, start: 2022-02-24, region: global}
+  - {id: fed_hike_2022, label: "Fed starts 2022 hiking cycle", kind: event, start: 2022-03-16, region: us}
+  - {id: ttf_peak, label: "TTF gas price peak", kind: event, start: 2022-08-26, region: eu}
+  - {id: chatgpt, label: "ChatGPT launch", kind: event, start: 2022-11-30, region: global}
+  - {id: credit_suisse, label: "UBS takes over Credit Suisse", kind: event, start: 2023-03-19, region: eu}
+  - {id: oct7, label: "Hamas attack on Israel", kind: event, start: 2023-10-07, region: global}
+  - {id: yen_carry, label: "Yen carry-trade unwind", kind: event, start: 2024-08-05, region: global}
+  - {id: fed_cut_2024, label: "Fed first cut of cycle (50bp)", kind: event, start: 2024-09-18, region: us}
+  - {id: deepseek, label: "DeepSeek shock", kind: event, start: 2025-01-27, region: global}
+  - {id: liberation_day, label: "Liberation Day tariffs", kind: event, start: 2025-04-02, region: global}
+  - {id: israel_iran, label: "Israel strikes Iran", kind: event, start: 2025-06-13, region: global}
