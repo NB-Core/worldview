@@ -335,6 +335,11 @@ def _wal_sig(path: Path) -> tuple[int, int] | None:
     return st if st and st[1] > 0 else None
 
 
+def _init_env() -> None:
+    """Load `.env` (idempotent, read-only) so db_path()/config_dir() see it."""
+    load_settings()
+
+
 def _persist_signature() -> tuple:
     """Cache key: DB file + its `-wal` sidecar (mtime, size) + config file mtimes.
 
@@ -477,17 +482,20 @@ def persistence_page(request: Request) -> HTMLResponse:
 
 @app.get("/api/persistence.json")
 def persistence_json() -> Response:
+    _init_env()
     return Response(_persistence_body(), media_type="application/json")
 
 
 @app.get("/api/events.json")
 def events_json() -> Response:
+    _init_env()
     return Response(_events_body(), media_type="application/json")
 
 
 @app.get("/api/persistence_prices.json")
 def persistence_prices_json(ids: str = "") -> Response:
     """Daily closes of the configured drawdown series (read-only; for the drawdown chart)."""
+    _init_env()
     allowed = set(load_persistence_config().drawdown_series)
     wanted = [i.strip() for i in ids.split(",") if i.strip() in allowed]
     load = _readonly_loader(db_path())

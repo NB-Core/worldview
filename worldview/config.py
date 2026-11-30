@@ -335,6 +335,9 @@ def _validate_persistence(c: PersistenceConfig) -> None:
         raise ValueError("breadth_share must be within 0..1")
     if c.hysteresis <= 0:
         raise ValueError("hysteresis must be > 0")
+    if c.breadth_share * 100.0 - c.hysteresis <= 0:
+        raise ValueError(
+            "breadth_share*100 - hysteresis must be > 0 (breadth episodes could never end)")
     if not c.default_enter_high - c.hysteresis > c.default_enter_low + c.hysteresis:
         raise ValueError("require enter_high - hysteresis > enter_low + hysteresis")
     overlap = sorted(set(c.yoy_return) & set(c.exclude))

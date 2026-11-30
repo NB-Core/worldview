@@ -594,3 +594,24 @@ def test_breadth_episodes_merge_and_min_duration():
     assert all(e["ongoing"] or e["duration_days"] >= 14 for e in eps)
     assert b["current"]["ongoing"]
     assert any(note.startswith("Breadth episodes") for note in p["method"]["notes"])
+
+
+def test_method_exposes_breadth_config():
+    from worldview.models import PersistenceConfig
+
+    cfg = PersistenceConfig(breadth_threshold=80, breadth_share=0.6)
+    p = build_persistence_payload(lambda mid: pd.Series(dtype=float), [], {}, cfg, [])
+    assert p["method"]["breadth_threshold"] == 80
+    assert p["method"]["breadth_share"] == 0.6
+
+
+def test_breadth_share_hysteresis_validation(tmp_path):
+    from worldview.config import load_persistence_config
+
+    p = tmp_path / "persistence.yaml"
+    p.write_text("breadth_share: 0.05\nhysteresis: 5\n")
+    with pytest.raises(ValueError, match="breadth_share"):
+        load_persistence_config(p)
+    p.write_text("breadth_share: 0.5\nhysteresis: 5\n")
+    assert load_persistence_config(p).breadth_share == 0.5
+    assert load_persistence_config().hysteresis > 0  # shipped config loads

@@ -58,6 +58,11 @@
       fillcolor: "rgba(" + color + "," + (e.ongoing ? ongoingAlpha : alpha) + ")", line: { width: 0 }, layer: "below",
     }, extra || {}));
   }
+  const ordinal = (n) => {
+    const m100 = n % 100, m10 = n % 10;
+    const suf = (m100 >= 11 && m100 <= 13) ? "th" : m10 === 1 ? "st" : m10 === 2 ? "nd" : m10 === 3 ? "rd" : "th";
+    return n + suf;
+  };
   const hline = (y, color, dash, w) => ({ type: "line", xref: "paper", yref: "PANEL", x0: 0, x1: 1, y0: y, y1: y,
                                           line: { color: color, width: w || 1, dash: dash } });
 
@@ -321,11 +326,17 @@
     const fields = []; B.forEach(b => { if (!fields.some(f => f.id === b.field)) fields.push({ id: b.field, label: b.field_label }); });
     sel.innerHTML = fields.map(f => '<option value="' + esc(f.id) + '">' + esc(f.label) + "</option>").join("");
     const BL = { valuation: "Valuation", sentiment: "Sentiment", macro_risk: "Macro / risk" };
+    const M = P.method || {};
+    const thr = M.breadth_threshold != null ? M.breadth_threshold : 75;
+    const shr = M.breadth_share != null ? M.breadth_share : 0.5;
+    const thrTxt = ordinal(+thr.toFixed(1)), shrTxt = +(shr * 100).toFixed(1);
+    const bn = $("breadth-note");
+    if (bn) bn.textContent = "Share of a field\u2019s block metrics at or above the " + thrTxt + " (risk-oriented) percentile. Shaded where the share was above " + shrTxt + "%.";
     const draw = () => {
       const panels = B.filter(b => b.field === sel.value).map((b, i) => ({
-        title: (BL[b.block] || b.block) + " — share of metrics ≥ 75th pct" + (b.current ? "  (above 50% for " + fmtDur(b.current.duration_days) + ")" : ""),
+        title: (BL[b.block] || b.block) + " — share of metrics ≥ " + thrTxt + " pct" + (b.current ? "  (above " + shrTxt + "% for " + fmtDur(b.current.duration_days) + ")" : ""),
         yrange: [0, 100], tickvals: [0, 50, 100], ytitle: "%",
-        shapes: episodeShapes(b.episodes, RED, 0.28, 0.12).concat([hline(50, "#888", "dot")]),
+        shapes: episodeShapes(b.episodes, RED, 0.28, 0.12).concat([hline(shr * 100, "#888", "dot")]),
         traces: [{ type: "scatter", mode: "lines", x: b.dates, y: b.share.map(v => (v == null ? null : v * 100)), customdata: b.n,
           line: { color: PALETTE[i % PALETTE.length], width: 1.4, shape: "hv" }, name: b.block,
           hovertemplate: (BL[b.block] || b.block) + "<br>%{x|%Y-%m-%d}<br>%{y:.0f}% of %{customdata} metrics<extra></extra>" }] }));

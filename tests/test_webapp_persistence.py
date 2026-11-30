@@ -242,3 +242,65 @@ def test_corrupt_db_reports_error(tmp_path, monkeypatch):
     body = r.json()
     assert body["metrics"] == []
     assert body["error"] and "database read failed" in body["error"]
+
+
+def test_dotenv_db_path_is_loaded_by_persistence_routes(tmp_path, monkeypatch):
+    """WORLDVIEW_DB_PATH set only in `.env` must be honoured by the persistence routes."""
+    import worldview.config as cfg
+    from worldview.webapp import main
+
+    db_path = tmp_path / "dotenv.db"
+    db = Database(db_path)
+    db.init_schema()
+    vix = next(m for m in load_metrics() if m.id == "vix")
+    db.upsert_metrics([vix])
+    db.upsert_observations("vix", _series(2500, 7, True))
+    (tmp_path / ".env").write_text(f"WORLDVIEW_DB_PATH={db_path}\n")
+
+    monkeypatch.delenv("WORLDVIEW_DB_PATH", raising=False)
+    real_config = cfg.config_dir()
+    monkeypatch.setattr(cfg, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setenv("WORLDVIEW_CONFIG_DIR", str(real_config))
+    # load_dotenv writes os.environ; register the key with monkeypatch so it is restored.
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    main._cache.clear()
+
+    r = TestClient(main.app).get("/api/persistence.json")
+    assert r.status_code == 200
+    assert {m["id"] for m in r.json()["metrics"]} == {"vix"}
+    main._cache.clear()
+
+
+def test_dotenv_config_dir_is_loaded_by_persistence_routes(tmp_path, monkeypatch):
+    """WORLDVIEW_CONFIG_DIR set only in `.env` must be honoured (metric set proves which config)."""
+    import yaml
+
+    import worldview.config as cfg
+    from worldview.webapp import main
+
+    real = cfg.config_dir()
+    rows = yaml.safe_load((real / "metrics.yaml").read_text())["metrics"]
+    cdir = tmp_path / "cfg"
+    cdir.mkdir()
+    (cdir / "metrics.yaml").write_text(
+        yaml.safe_dump({"metrics": [r for r in rows if r["id"] == "vix"]}))
+    (cdir / "fields.yaml").write_text("fields: {}\n")
+
+    db_path = tmp_path / "wv.db"
+    db = Database(db_path)
+    db.init_schema()
+    vix = next(m for m in load_metrics() if m.id == "vix")
+    db.upsert_metrics([vix])
+    db.upsert_observations("vix", _series(2500, 9, True))
+    (tmp_path / ".env").write_text(f"WORLDVIEW_CONFIG_DIR={cdir}\n")
+
+    monkeypatch.setenv("WORLDVIEW_DB_PATH", str(db_path))
+    monkeypatch.delenv("WORLDVIEW_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(cfg, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    main._cache.clear()
+
+    r = TestClient(main.app).get("/api/persistence.json")
+    assert r.status_code == 200
+    assert {m["id"] for m in r.json()["metrics"]} == {"vix"}
+    main._cache.clear()

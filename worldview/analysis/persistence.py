@@ -800,6 +800,8 @@ def build_persistence_payload(
             "enter_high_default": config.default_enter_high,
             "enter_low_default": config.default_enter_low,
             "hysteresis": config.hysteresis,
+            "breadth_threshold": config.breadth_threshold,
+            "breadth_share": config.breadth_share,
             "notes": [
                 "Percentiles are full-sample (vs. all history), so they contain look-ahead: "
                 "a descriptive view, not what was knowable at the time.",
