@@ -24,7 +24,7 @@ import requests
 from bs4 import BeautifulSoup
 from tenacity import (
     retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential,
 )
@@ -45,6 +45,18 @@ _DEFAULT_HEADERS = {
 _NUMERIC_NOISE = re.compile(r"[,%\s]+")
 
 
+def _is_transient(e: BaseException) -> bool:
+    """Retry timeouts and 5xx only; a refused/reset connection (e.g. a blocked
+    IP) is not retried so we don't hammer the host."""
+    if isinstance(e, requests.Timeout):
+        return True
+    if isinstance(e, requests.ConnectionError):
+        return False
+    if isinstance(e, requests.HTTPError) and e.response is not None:
+        return e.response.status_code >= 500
+    return False
+
+
 class MultplFetcher(Fetcher):
     """Scrapes the historical-table on a multpl.com page."""
 
@@ -63,7 +75,7 @@ class MultplFetcher(Fetcher):
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=10),
-        retry=retry_if_exception_type((requests.RequestException,)),
+        retry=retry_if_exception(_is_transient),
         reraise=True,
     )
     def _get_html(self, url: str) -> str:

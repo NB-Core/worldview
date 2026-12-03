@@ -85,6 +85,24 @@ ruff check . && mypy worldview  # lint + types
 3. If it's a new source, add a fetcher in `worldview/fetchers/`, register it in `registry.py`.
 4. (Optional) attach to a field in `config/fields.yaml` so it rolls up into the 2×2.
 
+## Shiller fallback for multpl
+
+`shiller_cape_us`, `sp500_pe` and `sp500_div_yield` come from multpl.com. If
+multpl fails (blocked IP, outage), `FallbackFetcher` automatically uses
+Robert Shiller's own `ie_data.xls` (`fetchers/shiller.py`; the download link is
+discovered from https://shillerdata.com/, with the old Yale URL as a second
+choice; one download per hour is shared by all three metrics). Slug mapping:
+`shiller-pe`→CAPE, `s-p-500-pe-ratio`→P/E, `s-p-500-dividend-yield`→D/P.
+
+The fallback is **append-only**: only observations dated after the metric's
+last stored date are returned, so existing multpl history is never rewritten
+(the two sources differ slightly; Shiller's trailing P/E can differ by a few
+points from multpl's in recent months because of its earnings lag). Use is
+logged as a warning, printed as `NOTE: multpl unavailable for ...`, and
+appended to the run's `log` in the `runs` table. multpl itself is not retried
+on refused/reset connections (only timeouts and 5xx). A metric can also use
+Shiller directly with `source: shiller` and `source_ref: cape | pe | div_yield`.
+
 ## Refresh cadence
 
 - `--cadence daily`   → prices, VIX/VVIX/MOVE, F&G, yields, credit spreads.

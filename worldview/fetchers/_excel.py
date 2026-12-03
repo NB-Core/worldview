@@ -95,3 +95,42 @@ def is_excel_blob(blob: bytes) -> bool:
     if len(blob) < 8:
         return False
     return blob.startswith(_OLE_MAGIC) or blob.startswith(_ZIP_MAGIC)
+
+
+def read_sheet_raw(blob: bytes, sheet_name: str, *, source: str) -> list[list[object]]:
+    """Return one named sheet as a raw cell grid (no header inference).
+
+    Legacy .xls goes through xlrd 1.2, .xlsx through openpyxl (picked by
+    magic bytes). Empty cells come back as ``""`` for .xls and ``None`` for
+    .xlsx; callers must tolerate both. Date cells are returned as datetimes.
+
+    Raises:
+        FetchError: if the blob is unreadable or the sheet doesn't exist.
+    """
+    try:
+        if blob.startswith(_ZIP_MAGIC):
+            import openpyxl
+
+            wb = openpyxl.load_workbook(io.BytesIO(blob), read_only=True, data_only=True)
+            if sheet_name not in wb.sheetnames:
+                raise KeyError(f"no sheet {sheet_name!r}; have {wb.sheetnames}")
+            return [list(row) for row in wb[sheet_name].iter_rows(values_only=True)]
+
+        import xlrd
+
+        book = xlrd.open_workbook(file_contents=blob)
+        if sheet_name not in book.sheet_names():
+            raise KeyError(f"no sheet {sheet_name!r}; have {book.sheet_names()}")
+        sheet = book.sheet_by_name(sheet_name)
+        grid: list[list[object]] = []
+        for r in range(sheet.nrows):
+            row: list[object] = []
+            for cell in sheet.row(r):
+                if cell.ctype == xlrd.XL_CELL_DATE:
+                    row.append(xlrd.xldate.xldate_as_datetime(cell.value, book.datemode))
+                else:
+                    row.append(cell.value)
+            grid.append(row)
+        return grid
+    except Exception as e:  # noqa: BLE001
+        raise FetchError(f"cannot read sheet {sheet_name!r} — source={source}: {e}") from e

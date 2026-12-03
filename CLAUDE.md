@@ -215,7 +215,7 @@ Default weights: 0.4 / 0.3 / 0.3. All weights live in YAML and are tunable.
 - **ECB SDW** — REST. No key.
 
 **Tier 2 — Free CSV downloads (scheduled fetch):**
-- Shiller CAPE (US): `econ.yale.edu/~shiller/data/ie_data.xls`
+- Shiller CAPE (US): `shillerdata.com` (link to `ie_data.xls` discovered from the home page; old `econ.yale.edu/~shiller/data/ie_data.xls` is only a fallback URL)
 - GPR Index: `matteoiacoviello.com/gpr_files/data_gpr_daily_recent.xls`
 - EPU (US, EU): `policyuncertainty.com/media/All_Country_Data.csv`
 - AAII sentiment: `aaii.com/files/surveys/sentiment.xls`
