@@ -7,7 +7,7 @@ will call. Kept in one place so we have a single, testable entry point.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 from .analysis.composite import FieldScore, field_scores, worldview_score
@@ -48,6 +48,7 @@ class SnapshotResult:
     scores: dict[str, MetricScore]
     fields: dict[str, FieldScore]
     worldview: float | None
+    notes: list[str] = field(default_factory=list)  # e.g. fallback-source usage
 
 
 def run_snapshot(
@@ -116,6 +117,8 @@ def run_snapshot(
         fetched += n
         log.info("upserted %d rows for %s", n, m.id)
 
+    notes = registry.drain_notes()  # printed by the CLI, logged in runs.log
+
     # Score everything we have history for, regardless of whether we just refreshed it.
     all_metrics = load_metrics()
     metrics_by_id = {m.id: m for m in all_metrics}
@@ -170,6 +173,7 @@ def run_snapshot(
             f"fetched={fetched} "
             f"failed={','.join(failed) or '-'} "
             f"skipped={','.join(skipped) or '-'}"
+            + "".join(f" | {n}" for n in notes)
         ),
     )
 
@@ -180,6 +184,7 @@ def run_snapshot(
         scores=scores,
         fields=fscores,
         worldview=wv,
+        notes=notes,
     )
 
 

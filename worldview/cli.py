@@ -35,6 +35,8 @@ def cmd_init_db(_args: argparse.Namespace) -> int:
 def cmd_snapshot(args: argparse.Namespace) -> int:
     result = run_snapshot(cadence=args.cadence, only=args.only)
     print(f"\nFetched {result.fetched} rows. Failures: {result.failed or 'none'}")
+    for note in result.notes:
+        print(f"Fallback: {note}")
     if result.skipped:
         print(f"Skipped (fetcher not yet wired): {', '.join(result.skipped)}")
 

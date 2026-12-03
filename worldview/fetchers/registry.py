@@ -18,12 +18,21 @@ from .aaii import AAIIFetcher
 from .base import Fetcher, FetchError
 from .cnn_fng import CNNFearGreedFetcher
 from .derived import DerivedFetcher
+from .fallback import FallbackFetcher
 from .fred import FREDFetcher
 from .gpr_iacoviello import GPRDailyFetcher
 from .ishares import ISharesFetcher
 from .multpl import MultplFetcher
 from .naaim import NAAIMFetcher
+from .shiller import ShillerDataFetcher
 from .yfinance_fetcher import YFinanceFetcher
+
+# multpl slug → ShillerDataFetcher series ref (used when multpl is unreachable).
+MULTPL_TO_SHILLER = {
+    "shiller-pe": "cape",
+    "s-p-500-pe-ratio": "pe",
+    "s-p-500-dividend-yield": "div_yield",
+}
 
 
 class UnsupportedSource(FetchError):  # noqa: N818 -- public compatibility
@@ -56,6 +65,15 @@ class FetcherRegistry:
     def fetch(self, metric: Metric, start: date) -> pd.Series:
         return self.get(metric.source).fetch(metric, start)
 
+    def drain_notes(self) -> list[str]:
+        """Collect (and clear) human-readable notes, e.g. fallback usage."""
+        notes: list[str] = []
+        for f in self._by_source.values():
+            drain = getattr(f, "drain_notes", None)
+            if drain is not None:
+                notes.extend(drain())
+        return notes
+
 
 def default_registry(settings: Settings, db: Database | None = None) -> FetcherRegistry:
     """Build the registry shipped with M2: yfinance + FRED + CNN F&G + GPR + multpl + derived.
@@ -68,7 +86,11 @@ def default_registry(settings: Settings, db: Database | None = None) -> FetcherR
     reg.register("yfinance", YFinanceFetcher())
     reg.register("cnn_fng", CNNFearGreedFetcher())
     reg.register("gpr_iacoviello", GPRDailyFetcher())
-    reg.register("multpl", MultplFetcher())
+    reg.register("shiller", ShillerDataFetcher())
+    reg.register(
+        "multpl",
+        FallbackFetcher(MultplFetcher(), ShillerDataFetcher(), MULTPL_TO_SHILLER, db=db),
+    )
     reg.register("aaii", AAIIFetcher())
     reg.register("naaim", NAAIMFetcher())
     reg.register("ishares", ISharesFetcher())
