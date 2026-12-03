@@ -117,9 +117,7 @@ def run_snapshot(
         fetched += n
         log.info("upserted %d rows for %s", n, m.id)
 
-    notes = registry.drain_notes()
-    for note in notes:
-        print(f"NOTE: {note}")
+    notes = registry.drain_notes()  # printed by the CLI, logged in runs.log
 
     # Score everything we have history for, regardless of whether we just refreshed it.
     all_metrics = load_metrics()

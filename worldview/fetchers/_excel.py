@@ -128,6 +128,8 @@ def read_sheet_raw(blob: bytes, sheet_name: str, *, source: str) -> list[list[ob
             for cell in sheet.row(r):
                 if cell.ctype == xlrd.XL_CELL_DATE:
                     row.append(xlrd.xldate.xldate_as_datetime(cell.value, book.datemode))
+                elif cell.ctype == xlrd.XL_CELL_ERROR:
+                    row.append(None)  # #N/A etc. — xlrd gives an int error code
                 else:
                     row.append(cell.value)
             grid.append(row)

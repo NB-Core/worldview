@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import re
 from datetime import date
 
 import pandas as pd
@@ -25,6 +26,12 @@ log = logging.getLogger(__name__)
 def _short(e: BaseException) -> str:
     msg = str(e).replace("\n", " ")
     return msg if len(msg) <= 120 else msg[:117] + "..."
+
+
+def _slug(source_ref: str) -> str:
+    """Normalise a multpl ref: full URL or `<slug>/table/...` → bare slug."""
+    ref = re.sub(r"^https?://[^/]+", "", source_ref.strip()).strip("/")
+    return ref.split("/table", 1)[0].strip("/")
 
 
 class FallbackFetcher(Fetcher):
@@ -54,8 +61,7 @@ class FallbackFetcher(Fetcher):
         try:
             return self._primary.fetch(metric, start)
         except (FetchError, requests.RequestException) as primary_err:
-            ref = metric.source_ref.strip("/")
-            mapped = self._ref_map.get(ref)
+            mapped = self._ref_map.get(_slug(metric.source_ref))
             if mapped is None:
                 raise
             fb_metric = dataclasses.replace(metric, source_ref=mapped)
@@ -70,7 +76,11 @@ class FallbackFetcher(Fetcher):
             if self._db is not None:
                 last = self._db.latest_value(metric.id)
                 if last is not None:
-                    series = series[series.index > pd.Timestamp(last[0])]
+                    # Compare by calendar month: sources anchor months
+                    # differently (1st vs month-end vs intramonth), and a
+                    # month that is already stored must not be added again.
+                    last_month = pd.Timestamp(last[0]).to_period("M")
+                    series = series[series.index.to_period("M") > last_month]
             note = (
                 f"{self.source_name} unavailable for {metric.id} "
                 f"({_short(primary_err)}); used {self._label}: "

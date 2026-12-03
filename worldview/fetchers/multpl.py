@@ -96,6 +96,11 @@ class MultplFetcher(Fetcher):
         url = f"{self._base}/{slug}"
         try:
             html = self._get_html(url)
+            if BeautifulSoup(html, "lxml").find("table") is None:
+                # A 200 page without any table (block/interstitial page or a
+                # layout change) is a failure, not "no data", so callers such
+                # as the Shiller fallback see it.
+                raise FetchError("page has no data table")
             series = _parse_multpl_html(html)
         except Exception as e:  # noqa: BLE001
             raise FetchError(f"multpl fetch failed for {url}: {e}") from e

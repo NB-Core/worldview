@@ -94,13 +94,14 @@ discovered from https://shillerdata.com/, with the old Yale URL as a second
 choice; one download per hour is shared by all three metrics). Slug mapping:
 `shiller-pe`→CAPE, `s-p-500-pe-ratio`→P/E, `s-p-500-dividend-yield`→D/P.
 
-The fallback is **append-only**: only observations dated after the metric's
-last stored date are returned, so existing multpl history is never rewritten
+The fallback is **append-only**: only months after the month of the metric's
+last stored observation are returned, so existing multpl history is never rewritten
 (the two sources differ slightly; Shiller's trailing P/E can differ by a few
 points from multpl's in recent months because of its earnings lag). Use is
-logged as a warning, printed as `NOTE: multpl unavailable for ...`, and
+logged as a warning, printed by the CLI as `Fallback: multpl unavailable for ...`, and
 appended to the run's `log` in the `runs` table. multpl itself is not retried
-on refused/reset connections (only timeouts and 5xx). A metric can also use
+on refused/reset connections (only timeouts and 5xx); a multpl page without
+any table (e.g. a block page) counts as a failure and triggers the fallback. A metric can also use
 Shiller directly with `source: shiller` and `source_ref: cape | pe | div_yield`.
 
 ## Refresh cadence

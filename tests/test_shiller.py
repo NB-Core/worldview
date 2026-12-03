@@ -230,3 +230,62 @@ def test_registry_wires_fallback(tmp_db):
     reg = default_registry(load_settings(), db=tmp_db)
     assert isinstance(reg.get("multpl"), FallbackFetcher)
     assert isinstance(reg.get("shiller"), ShillerDataFetcher)
+
+
+DIV_URL = f"{MULTPL_BASE}/s-p-500-dividend-yield/table/by-month"
+
+
+@pytest.mark.parametrize("stored", ["2026-09-30", "2026-09-01", "2026-09-15"])
+@responses.activate
+def test_fallback_append_only_compares_by_month(tmp_db, stored):
+    """div_yield is month-end anchored; whatever day the stored row uses,
+    a month that is already stored must not be appended again."""
+    responses.add(responses.GET, DIV_URL, body=requests.ConnectionError("refused"))
+    _mock_ok()
+    m = _metric("s-p-500-dividend-yield", "multpl", mid="sp500_div_yield")
+    tmp_db.upsert_metric(m)
+    tmp_db.upsert_observations(m.id, pd.Series([1.2], index=pd.DatetimeIndex([stored])))
+    fb = _fb(tmp_db)
+    assert fb.fetch(m, date(2008, 1, 1)).empty
+    assert ": 0 new observations" in fb.notes[0]
+
+
+@responses.activate
+def test_multpl_page_without_table_triggers_fallback():
+    responses.add(responses.GET, CAPE_URL, body="<html>please verify you are human</html>")
+    with pytest.raises(FetchError, match="no data table"):
+        MultplFetcher().fetch(_metric("shiller-pe", "multpl"), date(2026, 1, 1))
+    _mock_ok()
+    fb = _fb()
+    assert len(fb.fetch(_metric("shiller-pe", "multpl"), date(2026, 1, 1))) == 3
+    assert len(fb.notes) == 1
+
+
+@responses.activate
+def test_fallback_maps_full_multpl_url():
+    url_ref = f"{MULTPL_BASE}/shiller-pe/table/by-month"
+    responses.add(responses.GET, CAPE_URL, status=404)
+    _mock_ok()
+    assert len(_fb().fetch(_metric(url_ref, "multpl"), date(2026, 1, 1))) == 3
+
+
+def test_notes_reach_snapshot_result(monkeypatch, tmp_path):
+    """Fallback notes surface in SnapshotResult.notes and the runs log."""
+    import worldview.snapshot as snap
+
+    class _Reg:
+        def fetch(self, metric, start):
+            return pd.Series(dtype=float)
+
+        def drain_notes(self):
+            return ["multpl unavailable for x (refused); used Shiller data: 1 new observations"]
+
+    from worldview.store import Database
+
+    db = Database(tmp_path / "t.db")
+    db.init_schema()
+    res = snap.run_snapshot(cadence="daily", only=["__none__"], db=db, registry=_Reg())
+    assert res.notes and "used Shiller data" in res.notes[0]
+    with db.connect() as conn:
+        log_text = conn.execute("SELECT log FROM runs ORDER BY run_id DESC LIMIT 1").fetchone()[0]
+    assert "used Shiller data" in log_text
