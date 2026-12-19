@@ -44,6 +44,22 @@ PY_OK=$(python3 -c 'import sys; print(1 if sys.version_info >= (3,11) else 0)')
 ok "python3 $PY_VER"
 
 # ── 2. venv ───────────────────────────────────────────────────────────────────
+# A venv is tied to the Python it was built with: its packages live under
+# .venv/lib/pythonX.Y. After an OS upgrade that changes python3's minor version
+# (e.g. Mint 22 → 27: 3.12 → 3.14) the venv's python points at the new
+# interpreter, which no longer finds any installed package ("No module named
+# 'uvicorn'"). Detect that and rebuild the venv; only installed packages are
+# lost (they're reinstalled below), the DB and .env live outside .venv.
+if [ -d .venv ]; then
+  VENV_VER=$(sed -nE 's/^version(_info)?[[:space:]]*=[[:space:]]*([0-9]+\.[0-9]+).*/\2/p' .venv/pyvenv.cfg 2>/dev/null | head -n1)
+  if [ -z "$VENV_VER" ] || ! .venv/bin/python -c 'import sys' >/dev/null 2>&1; then
+    warn ".venv is broken — rebuilding it"
+    rm -rf .venv
+  elif [ "$VENV_VER" != "$PY_VER" ]; then
+    warn ".venv was built for Python $VENV_VER, python3 is now $PY_VER — rebuilding it"
+    rm -rf .venv
+  fi
+fi
 if [ ! -d .venv ]; then
   step "Creating .venv"
   python3 -m venv .venv
@@ -59,6 +75,9 @@ if [ "$REINSTALL" = "1" ] || [ ! -f "$DEP_STAMP" ]; then
   NEED_INSTALL=1
 elif [ pyproject.toml -nt "$DEP_STAMP" ]; then
   NEED_INSTALL=1
+elif ! python -c 'import uvicorn, fastapi, pandas, worldview' >/dev/null 2>&1; then
+  warn "installed packages are incomplete — reinstalling"
+  NEED_INSTALL=1
 fi
 if [ "$NEED_INSTALL" = "1" ]; then
   step "Installing dependencies (one-time / on pyproject change)"
@@ -71,7 +90,7 @@ ok "dependencies up to date"
 # ── 4. .env ───────────────────────────────────────────────────────────────────
 if [ ! -f .env ]; then
   step "Creating .env from template"
-  cp .env.example .env
+  if [ -f .env.example ]; then cp .env.example .env; else cp worldview/.env.example .env; fi
   warn ".env created — add FRED_API_KEY (free at https://fred.stlouisfed.org/docs/api/api_key.html)"
 fi
 if grep -Eq '^FRED_API_KEY=.+' .env; then
